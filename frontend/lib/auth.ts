@@ -6,13 +6,14 @@ const TOKEN = "token";
 const ROLE = "role";
 const USER = "precatur:user";
 
-export type Role = "admin" | "padrao" | "juridico";
+export type Role = "admin" | "padrao" | "juridico" | "parceiro";
 
 // Nome de exibição dos perfis (a chave no banco é sem acento).
 export const ROLE_LABEL: Record<string, string> = {
   admin: "Admin",
   padrao: "Padrão",
   juridico: "Jurídico",
+  parceiro: "Parceiro",
 };
 
 export function roleLabel(role: string | null | undefined): string {
@@ -22,7 +23,13 @@ export function roleLabel(role: string | null | undefined): string {
 // Perfil Jurídico só enxerga a Precificação, então não pode cair em /sales.
 // Fonte única do destino pós-login, usada também pela home e pelo middleware.
 export function landingFor(role: string | null | undefined): string {
+  if (role === "parceiro") return "/parceiro";
   return role === "juridico" ? "/mural" : "/sales";
+}
+
+// Parceiro entra pelo WhatsApp, numa tela própria.
+export function loginFor(role: string | null | undefined): string {
+  return role === "parceiro" ? "/parceiro/entrar" : "/login";
 }
 
 export interface SessionUser {

@@ -2,7 +2,8 @@ import crypto from "crypto";
 import { query } from "./db";
 
 // "juridico" só consulta a aba Precificação (ver blockJuridico em auth.ts).
-export type Role = "admin" | "padrao" | "juridico";
+// "parceiro" entra só pelo WhatsApp e só vê a área de Parceiros (ver routes/parceiros.ts).
+export type Role = "admin" | "padrao" | "juridico" | "parceiro";
 
 export interface User {
   avatar?: string | null;
@@ -36,7 +37,8 @@ export async function findByEmail(email: string): Promise<UserWithHash | null> {
 
 export async function listUsers(): Promise<User[]> {
   return query<User>(
-    `SELECT id, name, email, role, phone, ativo, created_at, last_login_at FROM users ORDER BY created_at ASC`
+    `SELECT id, name, email, role, phone, ativo, created_at, last_login_at FROM users
+      WHERE role <> 'parceiro' ORDER BY created_at ASC`
   );
 }
 

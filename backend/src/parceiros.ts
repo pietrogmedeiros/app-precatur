@@ -1,0 +1,416 @@
+import crypto from "crypto";
+import { query } from "./db";
+import { hashPassword, type User } from "./users";
+import {
+  andamento, criaNegocioDoParceiro, marcaAnalise, twentyConfigurado, TwentyError, type Andamento,
+} from "./twenty";
+
+export class ParceiroError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+/* ------------------------------- Telefone -------------------------------- */
+
+// Guardado só com dígitos e o 55 na frente: é a chave do login.
+export function telefoneDoParceiro(entrada: string): string | null {
+  const d = String(entrada ?? "").replace(/\D/g, "");
+  if (d.length === 10 || d.length === 11) return `55${d}`;
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) return d;
+  return null;
+}
+
+export function mascara(tel: string): string {
+  const d = tel.replace(/\D/g, "").replace(/^55/, "");
+  return d.length >= 4 ? `(${d.slice(0, 2)}) •••••-${d.slice(-4)}` : "•••";
+}
+
+/* ------------------------------- Cadastro -------------------------------- */
+
+export interface Parceiro {
+  id: number;
+  name: string;
+  phone: string;
+  ativo: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  casos: number;
+}
+
+export async function listaParceiros(): Promise<Parceiro[]> {
+  return query<Parceiro>(
+    `SELECT u.id, u.name, u.phone, u.ativo, u.created_at, u.last_login_at,
+            (SELECT COUNT(*)::int FROM parceiro_casos c WHERE c.parceiro_id = u.id) AS casos
+       FROM users u WHERE u.role = 'parceiro' ORDER BY u.created_at DESC`
+  );
+}
+
+export async function criaParceiro(nome: string, telefone: string): Promise<Parceiro> {
+  const tel = telefoneDoParceiro(telefone);
+  if (!tel) throw new ParceiroError(400, "Telefone inválido. Use DDD + número.");
+  const n = nome.trim();
+  if (n.length < 2 || n.length > 120) throw new ParceiroError(400, "Informe o nome do parceiro (2 a 120 letras).");
+  const existe = await query(`SELECT 1 FROM users WHERE role = 'parceiro' AND phone = $1`, [tel]);
+  if (existe.length) throw new ParceiroError(409, "Já existe um parceiro com esse telefone.");
+  // Sem e-mail e com uma senha sorteada que ninguém conhece: a única porta é o
+  // código no WhatsApp.
+  const rows = await query<Parceiro>(
+    `INSERT INTO users (name, email, password, role, phone)
+     VALUES ($1, NULL, $2, 'parceiro', $3)
+     RETURNING id, name, phone, ativo, created_at, last_login_at, 0 AS casos`,
+    [n, hashPassword(crypto.randomBytes(32).toString("hex")), tel]
+  );
+  return rows[0];
+}
+
+export async function atualizaParceiro(
+  id: number,
+  dados: { nome?: string; telefone?: string; ativo?: boolean }
+): Promise<Parceiro | null> {
+  let tel: string | null = null;
+  if (dados.telefone !== undefined) {
+    tel = telefoneDoParceiro(dados.telefone);
+    if (!tel) throw new ParceiroError(400, "Telefone inválido. Use DDD + número.");
+    const outro = await query(`SELECT 1 FROM users WHERE role = 'parceiro' AND phone = $1 AND id <> $2`, [tel, id]);
+    if (outro.length) throw new ParceiroError(409, "Já existe um parceiro com esse telefone.");
+  }
+  const nome = dados.nome !== undefined ? dados.nome.trim() : null;
+  if (nome !== null && (nome.length < 2 || nome.length > 120)) {
+    throw new ParceiroError(400, "Informe o nome do parceiro (2 a 120 letras).");
+  }
+  const rows = await query<Parceiro>(
+    `UPDATE users SET name = COALESCE($2, name), phone = COALESCE($3, phone), ativo = COALESCE($4, ativo)
+      WHERE id = $1 AND role = 'parceiro'
+      RETURNING id, name, phone, ativo, created_at, last_login_at,
+                (SELECT COUNT(*)::int FROM parceiro_casos c WHERE c.parceiro_id = users.id) AS casos`,
+    [id, nome, tel, dados.ativo ?? null]
+  );
+  return rows[0] ?? null;
+}
+
+/* ------------------------------ Login por código ------------------------- */
+
+const VALIDADE_MIN = 10;
+const MAX_TENTATIVAS = 5;
+const INTERVALO_REENVIO_S = 60;
+const MAX_CODIGOS_HORA = 5;
+const hash = (c: string) => crypto.createHash("sha256").update(c).digest("hex");
+
+async function parceiroPeloTelefone(telefone: string): Promise<(User & { ativo: boolean }) | null> {
+  const tel = telefoneDoParceiro(telefone);
+  if (!tel) return null;
+  const rows = await query<any>(
+    `SELECT id, name, email, role, phone, ativo, created_at, last_login_at
+       FROM users WHERE role = 'parceiro' AND phone = $1`,
+    [tel]
+  );
+  return rows[0] ?? null;
+}
+
+// Devolve o código a enviar, ou null quando o telefone não é de um parceiro
+// ativo. Quem chama responde igual nos dois casos, para a tela não servir de
+// consulta de quais números são parceiros.
+export async function pedeCodigo(telefone: string, ip: string | null): Promise<{ codigo: string; telefone: string } | null> {
+  const p = await parceiroPeloTelefone(telefone);
+  if (!p || !p.ativo) return null;
+  const recentes = await query<{ total: number; ultimo: number | null }>(
+    `SELECT COUNT(*)::int AS total, EXTRACT(EPOCH FROM (now() - MAX(created_at)))::int AS ultimo
+       FROM parceiro_codigos WHERE user_id = $1 AND created_at > now() - interval '1 hour'`,
+    [p.id]
+  );
+  const { total, ultimo } = recentes[0] ?? { total: 0, ultimo: null };
+  if (ultimo !== null && ultimo < INTERVALO_REENVIO_S) {
+    throw new ParceiroError(429, "Aguarde um minuto para pedir outro código.");
+  }
+  if (total >= MAX_CODIGOS_HORA) throw new ParceiroError(429, "Muitos códigos pedidos. Tente mais tarde.");
+  const codigo = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+  await query(
+    `INSERT INTO parceiro_codigos (user_id, codigo_hash, expira_em, ip)
+     VALUES ($1, $2, now() + ($3 || ' minutes')::interval, $4)`,
+    [p.id, hash(codigo), String(VALIDADE_MIN), ip]
+  );
+  return { codigo, telefone: p.phone as string };
+}
+
+export async function confereCodigo(telefone: string, codigo: string): Promise<User> {
+  const p = await parceiroPeloTelefone(telefone);
+  const erro = new ParceiroError(401, "Código inválido ou expirado. Peça um novo.");
+  if (!p || !p.ativo) throw erro;
+  const rows = await query<any>(
+    `SELECT id, codigo_hash, tentativas, expira_em < now() AS expirado, usado_em
+       FROM parceiro_codigos WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    [p.id]
+  );
+  const v = rows[0];
+  if (!v || v.usado_em || v.expirado) throw erro;
+  if (Number(v.tentativas) >= MAX_TENTATIVAS) {
+    throw new ParceiroError(429, "Muitas tentativas erradas. Peça um código novo.");
+  }
+  const dado = hash(String(codigo ?? "").replace(/\D/g, ""));
+  if (!crypto.timingSafeEqual(Buffer.from(dado), Buffer.from(v.codigo_hash))) {
+    await query(`UPDATE parceiro_codigos SET tentativas = tentativas + 1 WHERE id = $1`, [v.id]);
+    throw new ParceiroError(401, "Código incorreto.");
+  }
+  await query(`UPDATE parceiro_codigos SET usado_em = now() WHERE id = $1`, [v.id]);
+  return p;
+}
+
+/* ---------------------------------- Casos -------------------------------- */
+
+export interface Caso {
+  id: number;
+  parceiro_id: number;
+  parceiro_nome?: string;
+  nome: string;
+  cpf: string;
+  numero_processo: string;
+  telefone: string;
+  valor_oficio: string;
+  credito_em_analise: string;
+  negociacao_id: string | null;
+  analise_id: string | null;
+  precatorio_id: string | null;
+  envio_status: "pendente" | "enviado" | "erro";
+  envio_erro: string | null;
+  etapa_negocio: string | null;
+  etapa_negocio_label: string | null;
+  etapa_analise: string | null;
+  etapa_analise_label: string | null;
+  decisao_juridica: string | null;
+  decisao_label: string | null;
+  pendencias: string | null;
+  docs_faltando: { etapa: string; documentos: { tipo: string; rotulo: string }[] }[];
+  docs_enviados: { tipo: string | null; rotulo: string | null; nome: string; em: string }[];
+  sincronizado_em: string | null;
+  created_at: string;
+  ultimo_evento?: string | null;
+  ultimo_evento_em?: string | null;
+}
+
+export const CREDITOS = ["PARTE", "ADVOGADO", "AMBOS", "OUTRO"];
+
+export function cpfValido(cpf: string): boolean {
+  const d = cpf.replace(/\D/g, "");
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  const dv = (n: number) => {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += Number(d[i]) * (n + 1 - i);
+    const r = (s * 10) % 11;
+    return r === 10 ? 0 : r;
+  };
+  return dv(9) === Number(d[9]) && dv(10) === Number(d[10]);
+}
+
+export async function listaCasos(parceiroId: number | null): Promise<Caso[]> {
+  return query<Caso>(
+    `SELECT c.*, u.name AS parceiro_nome, ev.texto AS ultimo_evento, ev.created_at AS ultimo_evento_em
+       FROM parceiro_casos c JOIN users u ON u.id = c.parceiro_id
+       LEFT JOIN LATERAL (SELECT texto, created_at FROM parceiro_eventos e WHERE e.caso_id = c.id
+                           ORDER BY created_at DESC, id DESC LIMIT 1) ev ON true
+      WHERE ($1::bigint IS NULL OR c.parceiro_id = $1) ORDER BY COALESCE(ev.created_at, c.created_at) DESC LIMIT 500`,
+    [parceiroId]
+  );
+}
+
+export async function buscaCaso(id: number, parceiroId: number | null): Promise<Caso | null> {
+  const rows = await query<Caso>(
+    `SELECT c.*, u.name AS parceiro_nome FROM parceiro_casos c JOIN users u ON u.id = c.parceiro_id
+      WHERE c.id = $1 AND ($2::bigint IS NULL OR c.parceiro_id = $2)`,
+    [id, parceiroId]
+  );
+  return rows[0] ?? null;
+}
+
+export async function criaCaso(parceiroId: number, d: {
+  nome: string; cpf: string; numero_processo: string; telefone: string; valor_oficio: number; credito_em_analise: string;
+}): Promise<Caso> {
+  const rows = await query<Caso>(
+    `INSERT INTO parceiro_casos (parceiro_id, nome, cpf, numero_processo, telefone, valor_oficio, credito_em_analise)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [parceiroId, d.nome, d.cpf, d.numero_processo, d.telefone, d.valor_oficio, d.credito_em_analise]
+  );
+  return rows[0];
+}
+
+// Manda o caso ao CRM. Falha não perde o envio: o caso fica com o erro e dá
+// para tentar de novo (pela tela do parceiro ou do admin).
+export async function enviaAoCrm(caso: Caso): Promise<Caso> {
+  if (caso.negociacao_id) return caso;
+  const parceiro = (await query<{ name: string; phone: string }>(
+    `SELECT name, phone FROM users WHERE id = $1`, [caso.parceiro_id]
+  ))[0];
+  try {
+    if (!twentyConfigurado()) throw new TwentyError(503, "CRM não configurado neste ambiente (TWENTY_URL).");
+    const { negociacaoId } = await criaNegocioDoParceiro({
+      nome: caso.nome,
+      cpf: caso.cpf,
+      numeroProcesso: caso.numero_processo,
+      telefone: caso.telefone,
+      valorOficio: Number(caso.valor_oficio),
+      creditoEmAnalise: caso.credito_em_analise,
+      parceiroNome: parceiro?.name ?? "Parceiro",
+      parceiroTelefone: parceiro?.phone ?? "",
+    });
+    await query(
+      `UPDATE parceiro_casos SET negociacao_id = $2, envio_status = 'enviado', envio_erro = NULL, updated_at = now()
+        WHERE id = $1`,
+      [caso.id, negociacaoId]
+    );
+    await registraEventos(caso.id, [{ tipo: "recebido", texto: "Recebido pela Precatur e encaminhado ao jurídico" }]);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error(`[parceiros] caso ${caso.id} não foi ao CRM:`, msg);
+    await query(
+      `UPDATE parceiro_casos SET envio_status = 'erro', envio_erro = $2, updated_at = now() WHERE id = $1`,
+      [caso.id, msg.slice(0, 500)]
+    );
+    return (await buscaCaso(caso.id, null)) as Caso;
+  }
+  return sincroniza(caso.id);
+}
+
+// Lê o andamento no CRM e grava o espelho. Uma por vez por caso: o webhook
+// costuma chegar em rajada (negócio, análise e anexo na mesma mudança).
+const emCurso = new Map<number, Promise<Caso>>();
+
+export function sincroniza(casoId: number): Promise<Caso> {
+  const atual = emCurso.get(casoId);
+  if (atual) return atual;
+  const p = (async () => {
+    const caso = await buscaCaso(casoId, null);
+    if (!caso) throw new ParceiroError(404, "Caso não encontrado.");
+    if (!caso.negociacao_id) return caso;
+    const a = await andamento(caso.negociacao_id);
+    if (a.analiseId && a.analiseId !== caso.analise_id) {
+      await marcaAnalise(a.analiseId).catch((e) =>
+        console.error(`[parceiros] tag na análise ${a.analiseId}:`, (e as Error).message)
+      );
+    }
+    await registraEventos(casoId, mudancas(caso, a));
+    await query(
+      `UPDATE parceiro_casos
+          SET analise_id = $2, precatorio_id = $3, etapa_negocio = $4, etapa_negocio_label = $5,
+              etapa_analise = $6, etapa_analise_label = $7, decisao_juridica = $8, decisao_label = $9,
+              pendencias = $10, docs_faltando = $11, docs_enviados = $12, sincronizado_em = now(), updated_at = now()
+        WHERE id = $1`,
+      [
+        casoId, a.analiseId, a.precatorioId, a.etapaNegocio, a.etapaNegocioLabel, a.etapaAnalise,
+        a.etapaAnaliseLabel, a.decisao, a.decisaoLabel, a.pendencias,
+        JSON.stringify(a.docsFaltando), JSON.stringify(a.docsNoCrm),
+      ]
+    );
+    return (await buscaCaso(casoId, null)) as Caso;
+  })().finally(() => emCurso.delete(casoId));
+  emCurso.set(casoId, p);
+  return p;
+}
+
+// Rede de segurança para quando o webhook falha ou ainda não foi cadastrado: ao
+// abrir a lista, casos lidos há mais de 5 minutos são relidos (no máximo 8, com
+// prazo curto, para a tela não ficar presa no CRM).
+export async function atualizaVelhos(casos: Caso[]): Promise<void> {
+  if (!twentyConfigurado()) return;
+  const velhos = casos
+    .filter((c) => c.negociacao_id && (!c.sincronizado_em || Date.now() - Date.parse(c.sincronizado_em) > 5 * 60_000))
+    .slice(0, 8);
+  if (!velhos.length) return;
+  const todos = Promise.allSettled(velhos.map((c) => sincroniza(c.id)));
+  await Promise.race([todos, new Promise((r) => setTimeout(r, 8_000))]);
+}
+
+// Webhook: acha o caso pelo registro que mudou no CRM.
+export async function casosDoRegistro(objeto: string, registro: any): Promise<number[]> {
+  const ids = new Set<string>();
+  const por = async (coluna: string, valor: unknown) => {
+    if (typeof valor !== "string" || !valor) return;
+    const rows = await query<{ id: number }>(`SELECT id FROM parceiro_casos WHERE ${coluna} = $1`, [valor]);
+    rows.forEach((r) => ids.add(String(r.id)));
+  };
+  if (objeto === "negociacao") await por("negociacao_id", registro?.id);
+  if (objeto === "analiseJuridica") {
+    await por("negociacao_id", registro?.negociacaoId);
+    await por("analise_id", registro?.id);
+  }
+  if (objeto === "attachment") {
+    await por("negociacao_id", registro?.targetNegociacaoId);
+    await por("analise_id", registro?.targetAnaliseJuridicaId);
+    await por("precatorio_id", registro?.targetPrecatorioId);
+  }
+  return [...ids].map(Number);
+}
+
+export async function registraDocumento(d: {
+  caso_id: number; parceiro_id: number; tipo: string; nome_arquivo: string; tamanho: number; attachment_id: string;
+}): Promise<void> {
+  await query(
+    `INSERT INTO parceiro_documentos (caso_id, parceiro_id, tipo, nome_arquivo, tamanho, attachment_id)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [d.caso_id, d.parceiro_id, d.tipo, d.nome_arquivo, d.tamanho, d.attachment_id]
+  );
+}
+
+export async function documentosDoCaso(casoId: number): Promise<{ tipo: string; nome: string; em: string }[]> {
+  return query(
+    `SELECT tipo, nome_arquivo AS nome, created_at AS em FROM parceiro_documentos
+      WHERE caso_id = $1 ORDER BY created_at DESC`,
+    [casoId]
+  );
+}
+
+/* -------------------------------- Histórico ------------------------------ */
+
+interface Evento { tipo: string; texto: string; detalhe?: string | null }
+
+const tiposFaltando = (g: { documentos: { tipo: string; rotulo: string }[] }[]) =>
+  new Map(g.flatMap((x) => x.documentos.map((d) => [d.tipo, d.rotulo] as const)));
+
+// O que mudou entre o espelho guardado e a leitura nova do CRM. Na primeira
+// leitura não há "antes": só registra onde o caso está.
+function mudancas(antes: Caso, agora: Andamento): Evento[] {
+  const ev: Evento[] = [];
+  if (!antes.sincronizado_em) {
+    if (agora.etapaAnaliseLabel) ev.push({ tipo: "etapa_analise", texto: `Análise jurídica: ${agora.etapaAnaliseLabel}` });
+    return ev;
+  }
+  if (agora.etapaNegocioLabel && agora.etapaNegocioLabel !== antes.etapa_negocio_label) {
+    ev.push({ tipo: "etapa_negocio", texto: `Negócio passou para ${agora.etapaNegocioLabel}` });
+  }
+  if (agora.etapaAnaliseLabel && agora.etapaAnaliseLabel !== antes.etapa_analise_label) {
+    ev.push({ tipo: "etapa_analise", texto: `Análise jurídica: ${agora.etapaAnaliseLabel}` });
+  }
+  if (agora.decisaoLabel && agora.decisaoLabel !== antes.decisao_label) {
+    ev.push({ tipo: "decisao", texto: `Decisão jurídica: ${agora.decisaoLabel}` });
+  }
+  if (agora.pendencias !== (antes.pendencias ?? null)) {
+    ev.push(agora.pendencias
+      ? { tipo: "pendencias", texto: antes.pendencias ? "O jurídico atualizou as pendências" : "O jurídico registrou pendências", detalhe: agora.pendencias }
+      : { tipo: "pendencias", texto: "Pendências resolvidas" });
+  }
+  const eram = tiposFaltando(antes.docs_faltando ?? []);
+  const sao = tiposFaltando(agora.docsFaltando);
+  for (const [tipo, rotulo] of eram) {
+    if (!sao.has(tipo)) ev.push({ tipo: "documento_recebido", texto: `Documento recebido: ${rotulo}` });
+  }
+  for (const [tipo, rotulo] of sao) {
+    if (!eram.has(tipo)) ev.push({ tipo: "documento_pedido", texto: `O jurídico precisa de: ${rotulo}` });
+  }
+  return ev;
+}
+
+async function registraEventos(casoId: number, eventos: Evento[]): Promise<void> {
+  for (const e of eventos) {
+    await query(
+      `INSERT INTO parceiro_eventos (caso_id, tipo, texto, detalhe) VALUES ($1, $2, $3, $4)`,
+      [casoId, e.tipo, e.texto.slice(0, 300), e.detalhe?.slice(0, 5000) ?? null]
+    );
+  }
+}
+
+export async function eventosDoCaso(casoId: number): Promise<{ tipo: string; texto: string; detalhe: string | null; em: string }[]> {
+  return query(
+    `SELECT tipo, texto, detalhe, created_at AS em FROM parceiro_eventos WHERE caso_id = $1
+      ORDER BY created_at DESC, id DESC LIMIT 200`,
+    [casoId]
+  );
+}

@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { BarChart3, Users, ChevronLeft, ChevronRight, LogOut, Menu, X, UserCog, FileText, KeyRound, UserRound, MessageSquareText, Calculator, ClipboardList, Inbox, Scale, Database, Calculator as CalcIcon, FileSignature } from "lucide-react";
+import { BarChart3, Users, ChevronLeft, ChevronRight, LogOut, Menu, X, UserCog,
+  Handshake, FileText, KeyRound, UserRound, MessageSquareText, Calculator, ClipboardList, Inbox, Scale, Database, Calculator as CalcIcon, FileSignature } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { clearSession, getUser, roleLabel, type SessionUser } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
@@ -36,7 +37,10 @@ const CAPTACAO_NAV = [
 // Wiki Sales — base de conhecimento do time comercial. Por enquanto só Follow-up.
 const WIKI_NAV = [{ href: "/wiki/follow-up", label: "Follow-up", icon: MessageSquareText }];
 
-const ADMIN_NAV = [{ href: "/users", label: "Usuários", icon: UserCog }];
+const ADMIN_NAV = [
+  { href: "/users", label: "Usuários", icon: UserCog },
+  { href: "/parceiros", label: "Parceiros", icon: Handshake },
+];
 
 // Perfil Jurídico: o mural é a porta de entrada, com a Precificação ao lado.
 const JURIDICO_NAV = [

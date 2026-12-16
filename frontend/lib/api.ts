@@ -1,7 +1,7 @@
 // Thin typed client for the backend API. The base URL comes from the
 // NEXT_PUBLIC_API_URL env var so the same build works locally and on Vercel.
 
-import { getToken, clearSession, type Role, type SessionUser } from "./auth";
+import { getToken, clearSession, getUser, loginFor, type Role, type SessionUser } from "./auth";
 
 // Empty default = same-origin: the browser calls /api/* and Next.js proxies it
 // to the backend (see rewrites() in next.config.mjs). No CORS, works on the
@@ -358,8 +358,9 @@ async function request<T>(path: string, init?: RequestInit & { skipAuthRedirect?
   // means wrong credentials — let it fall through so the real message surfaces
   // instead of a silent hard reload.
   if (res.status === 401 && !skipAuthRedirect) {
+    const destino = loginFor(getUser()?.role);
     clearSession();
-    if (typeof window !== "undefined") window.location.href = "/login";
+    if (typeof window !== "undefined") window.location.href = destino;
     throw new Error("Sessão expirada.");
   }
   if (!res.ok) {

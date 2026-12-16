@@ -71,8 +71,20 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
     return next(err);
   }
 
+  // Parceiro só passa pela própria área (e pelo /auth/me, que o menu usa).
+  // A trava fica aqui, e não rota a rota, para que uma rota nova do time não
+  // fique aberta a parceiro por esquecimento.
+  if (payload.role === "parceiro" && !rotaDeParceiro(req.originalUrl)) {
+    return res.status(403).json({ error: "forbidden", message: "Parceiros acessam apenas a área de Parceiros." });
+  }
+
   req.user = payload;
   next();
+}
+
+function rotaDeParceiro(url: string): boolean {
+  const caminho = url.split("?")[0];
+  return caminho.startsWith("/api/parceiros/") || caminho === "/api/auth/me";
 }
 
 // Perfil Jurídico só enxerga a Precificação. Aplicado nas demais rotas de

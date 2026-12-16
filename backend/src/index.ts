@@ -18,6 +18,7 @@ import { bitrixRouter } from "./routes/bitrix";
 import { calculadoraRouter } from "./routes/calculadora";
 import { alfredRouter } from "./routes/alfred";
 import { muralRouter } from "./routes/mural";
+import { parceirosRouter } from "./routes/parceiros";
 import { requireAuth, requireAdmin, blockJuridico } from "./auth";
 import { avisaQueOAppVoltou } from "./alertas";
 
@@ -47,6 +48,8 @@ app.use(
   requireAuth,
   express.json({ limit: process.env.JSON_LIMIT_MEMORIAL ?? "15mb" })
 );
+// Webhook do CRM: a assinatura é sobre o corpo exato, então ele chega cru.
+app.use("/api/parceiros/webhook/twenty", express.raw({ type: "*/*", limit: "2mb" }));
 app.use(express.json());
 
 // Estado da inicialização. A API passa a escutar na porta ANTES de migrar, para
@@ -107,6 +110,9 @@ app.use("/api/calculadora", requireAuth, calculadoraRouter);
 // Alfred — consulta da base de precatórios. Sem blockJuridico: é ferramenta
 // de análise, e o papel do Alfred (quem vê CPF inteiro) é resolvido na rota.
 app.use("/api/alfred", requireAuth, alfredRouter);
+// Parceiros: login por WhatsApp e webhook do CRM são públicos; o resto exige
+// login (parceiro na própria área, admin no cadastro). Ver routes/parceiros.ts.
+app.use("/api/parceiros", parceirosRouter);
 
 // Central error handler so route failures return JSON, not an HTML stack.
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
