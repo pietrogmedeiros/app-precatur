@@ -7,17 +7,31 @@ export function middleware(req: NextRequest) {
   const token = req.cookies.get("token")?.value;
   const role = req.cookies.get("role")?.value;
   const { pathname } = req.nextUrl;
-  const isLogin = pathname === "/login";
+  const isLogin = pathname === "/login" || pathname === "/parceiro/entrar";
+  const naAreaDoParceiro = pathname === "/parceiro" || pathname.startsWith("/parceiro/");
   // Formulário de captação: aberto por link, sem login (é o cedente quem envia).
   const isPublico = ["/enviar", "/calcular", "/recuperar", "/redefinir"].includes(pathname);
 
   if (!token && !isLogin && !isPublico) {
     const url = req.nextUrl.clone();
-    url.pathname = "/login";
+    url.pathname = naAreaDoParceiro ? "/parceiro/entrar" : "/login";
     return NextResponse.redirect(url);
   }
 
-  const home = role === "juridico" ? "/mural" : "/sales";
+  const home = role === "parceiro" ? "/parceiro" : role === "juridico" ? "/mural" : "/sales";
+
+  // Parceiro só anda pela própria área (a API aplica a mesma trava), e o time
+  // interno não tem o que fazer nela: o cadastro de parceiros fica em /parceiros.
+  if (token && role === "parceiro" && !naAreaDoParceiro) {
+    const url = req.nextUrl.clone();
+    url.pathname = "/parceiro";
+    return NextResponse.redirect(url);
+  }
+  if (token && role !== "parceiro" && naAreaDoParceiro && pathname !== "/parceiro/entrar") {
+    const url = req.nextUrl.clone();
+    url.pathname = home;
+    return NextResponse.redirect(url);
+  }
 
   if (token && isLogin) {
     const url = req.nextUrl.clone();
@@ -36,8 +50,8 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // /users is admin-only (backend also enforces this).
-  if (token && pathname.startsWith("/users") && role !== "admin") {
+  // /users e /parceiros (cadastro) são só do admin (o backend aplica o mesmo).
+  if (token && (pathname.startsWith("/users") || pathname.startsWith("/parceiros")) && role !== "admin") {
     const url = req.nextUrl.clone();
     url.pathname = home;
     return NextResponse.redirect(url);

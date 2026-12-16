@@ -46,10 +46,10 @@ export async function registraSimulacao(dados: Record<string, unknown>): Promise
        esfera, uf, municipio, praca_label, estimativa, safra, ativo, natureza,
        principal, juros, selic, honorarios_pct, ir_pct, ir_base, pss, preferencia, outras_despesas,
        bruto, honorarios, ir, liquido, percentual, abatimento, proposta, ip, user_agent,
-       nome, email, telefone, processo
+       nome, email, telefone, processo, parceiro_id
      ) VALUES (
        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-       $27,$28,$29,$30
+       $27,$28,$29,$30,$31
      ) RETURNING ${COLUNAS}`,
     [
       dados.esfera, dados.uf, dados.municipio, dados.praca_label, dados.estimativa, dados.safra,
@@ -57,7 +57,7 @@ export async function registraSimulacao(dados: Record<string, unknown>): Promise
       dados.ir_pct, dados.ir_base, dados.pss, dados.preferencia, dados.outras_despesas,
       dados.bruto, dados.honorarios, dados.ir, dados.liquido, dados.percentual, dados.abatimento,
       dados.proposta, dados.ip, dados.user_agent,
-      dados.nome, dados.email, dados.telefone, dados.processo,
+      dados.nome, dados.email, dados.telefone, dados.processo, dados.parceiro_id ?? null,
     ]
   );
   return normalize(rows[0]);
