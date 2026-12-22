@@ -3,7 +3,7 @@
 // Termo de Autorização para Vista e Carga dos Autos — o documento que o closer
 // manda o cedente assinar para o jurídico consultar o precatório.
 //
-// Mesmo molde da proposta: importa do Bitrix o que o card tem, o resto é
+// Mesmo molde da proposta: importa do CRM o que o negócio tem, o resto é
 // digitado, e o PDF sai pela impressão do navegador. Nada é gravado: o termo
 // leva CPF, RG e endereço, e guardar isso não serve a ninguém aqui.
 //
@@ -13,7 +13,8 @@
 
 import { useState } from "react";
 import { Download, FileSignature, Printer, RotateCcw } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, avisoImportacao } from "@/lib/api";
+import { maskCpfCnpj } from "@/lib/masks";
 import {
   Card,
   CardContent,
@@ -72,7 +73,7 @@ const VAZIO = {
 export default function TermoVistaPage() {
   const [campos, setCampos] = useState(VAZIO);
   const [data, setData] = useState(hojeIso);
-  const [bitrixRef, setBitrixRef] = useState("");
+  const [crmRef, setCrmRef] = useState("");
   const [buscando, setBuscando] = useState(false);
   const [aviso, setAviso] = useState<{
     tom: "ok" | "erro";
@@ -84,35 +85,33 @@ export default function TermoVistaPage() {
       setCampos((c) => ({ ...c, [k]: e.target.value }));
 
   async function importar() {
-    const ref = bitrixRef.trim();
+    if (buscando) return; // o Enter também chama: um import por vez
+    const ref = crmRef.trim();
     if (!ref) {
-      setAviso({ tom: "erro", texto: "Cole o link ou o ID do deal." });
+      setAviso({ tom: "erro", texto: "Cole o link do negócio no CRM." });
       return;
     }
     setBuscando(true);
     setAviso(null);
     try {
-      const d = await api.bitrixDeal(ref);
-      // Parte do termo VAZIO: o que este card não tem não pode ficar do anterior.
-      setCampos({
+      const d = await api.crmNegocio(ref);
+      // Parte do termo VAZIO: o que este negócio não tem não pode ficar do anterior.
+      setCampos((cur) => ({
         ...VAZIO,
-        local: campos.local,
-        // Só o campo Nome: o título do card às vezes leva outra coisa junto.
+        local: cur.local,
+        // Só o nome do cedente: o nome do negócio às vezes leva outra coisa junto.
         nome: d.nomeCompleto ?? "",
-        cpf: d.clientDoc ?? "",
+        cpf: d.clientDoc ? maskCpfCnpj(d.clientDoc) : "",
         precatorio: d.precatorioNumber ?? "",
-      });
+      }));
       const faltam = [
         !d.nomeCompleto && "nome",
         !d.clientDoc && "CPF",
         !d.precatorioNumber && "nº do precatório",
-      ].filter(Boolean);
+      ];
       setAviso({
-        tom: "ok",
-        texto:
-          `Deal #${d.dealId} importado.` +
-          (faltam.length ? ` O card não tem ${faltam.join(", ")}.` : "") +
-          " RG e endereço são preenchidos à mão.",
+        tom: d.incompleto.length ? "erro" : "ok",
+        texto: avisoImportacao(d, faltam, "RG e endereço são preenchidos à mão."),
       });
     } catch (e: any) {
       setAviso({ tom: "erro", texto: e.message });
@@ -124,7 +123,7 @@ export default function TermoVistaPage() {
   function limpar() {
     setCampos(VAZIO);
     setData(hojeIso());
-    setBitrixRef("");
+    setCrmRef("");
     setAviso(null);
   }
 
@@ -184,19 +183,19 @@ export default function TermoVistaPage() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <Download className="h-4 w-4" /> Importar do Bitrix
+                <Download className="h-4 w-4" /> Importar do CRM
               </CardTitle>
               <CardDescription>
-                Traz nome, CPF e nº do precatório do card.
+                Traz nome, CPF e nº do precatório do negócio.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="flex gap-2">
                 <input
                   className={inputClass}
-                  placeholder="Link ou ID do deal"
-                  value={bitrixRef}
-                  onChange={(e) => setBitrixRef(e.target.value)}
+                  placeholder="Link do negócio no CRM (ou nº do card do Bitrix)"
+                  value={crmRef}
+                  onChange={(e) => setCrmRef(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") importar();
                   }}

@@ -3,7 +3,7 @@
 // Instrumento Preliminar de Cessão Onerosa de Direitos Creditórios — o contrato
 // que o closer manda o cedente assinar na fase da proposta.
 //
-// Mesmo molde do Termo de Vista: importa do Bitrix o que o card tem, o resto é
+// Mesmo molde do Termo de Vista: importa do CRM o que o negócio tem, o resto é
 // digitado, e o PDF sai pela impressão do navegador com o papel timbrado. Nada
 // é gravado: o contrato leva CPF/CNPJ, endereço e valores.
 //
@@ -13,8 +13,8 @@
 
 import { useMemo, useState } from "react";
 import { Download, FileSignature, Printer, RotateCcw } from "lucide-react";
-import { api } from "@/lib/api";
-import { fechaMoeda, maskMoeda, maskProcesso } from "@/lib/masks";
+import { api, avisoImportacao } from "@/lib/api";
+import { fechaMoeda, maskCpfCnpj, maskMoeda, maskProcesso } from "@/lib/masks";
 import {
   CESSIONARIA_PRECATUR,
   DADOS_VAZIOS,
@@ -40,7 +40,7 @@ const inputClass =
 
 export default function ContratoCessaoPage() {
   const [d, setD] = useState<DadosContrato>(DADOS_VAZIOS);
-  const [bitrixRef, setBitrixRef] = useState("");
+  const [crmRef, setCrmRef] = useState("");
   const [buscando, setBuscando] = useState(false);
   const [aviso, setAviso] = useState<{ tom: "ok" | "erro"; texto: string } | null>(null);
 
@@ -59,46 +59,47 @@ export default function ContratoCessaoPage() {
   const anoPadrao = d.data ? Number(d.data.slice(0, 4)) : new Date().getFullYear();
 
   async function importar() {
-    const ref = bitrixRef.trim();
+    if (buscando) return; // o Enter também chama: um import por vez
+    const ref = crmRef.trim();
     if (!ref) {
-      setAviso({ tom: "erro", texto: "Cole o link ou o ID do deal." });
+      setAviso({ tom: "erro", texto: "Cole o link do negócio no CRM." });
       return;
     }
     setBuscando(true);
     setAviso(null);
     try {
-      const b = await api.bitrixDeal(ref);
-      const doc = b.clientDoc ?? "";
+      const b = await api.crmNegocio(ref);
+      const doc = b.clientDoc ? maskCpfCnpj(b.clientDoc) : "";
       const pj = doc.replace(/\D/g, "").length === 14;
-      // Parte do vazio: o que este card não tem não pode ficar do anterior. A
-      // cessionária e o local são escolhas do closer, não do card: ficam.
-      setD({
+      // Parte do vazio: o que este negócio não tem não pode ficar do anterior. A
+      // cessionária e o local são escolhas do closer, não do negócio: ficam (do
+      // estado atual, com o que ele tiver editado durante a busca).
+      setD((cur) => ({
         ...DADOS_VAZIOS,
-        cessNome: d.cessNome,
-        cessCnpj: d.cessCnpj,
-        cessEndereco: d.cessEndereco,
-        cessRepresentante: d.cessRepresentante,
-        local: d.local,
+        cessNome: cur.cessNome,
+        cessCnpj: cur.cessCnpj,
+        cessEndereco: cur.cessEndereco,
+        cessRepresentante: cur.cessRepresentante,
+        local: cur.local,
         tipo: pj ? "pj" : "pf",
         cedenteNome: b.nomeCompleto ?? "",
         cedenteDoc: doc,
         oficio: b.numeroOficio ?? "",
         tribunal: tribunalPorExtenso(b.tribunal),
-        processo: b.processo ?? "",
-      });
+        processo: b.processo ? maskProcesso(b.processo) : "",
+        vara: b.vara ?? "",
+      }));
       const faltam = [
         !b.nomeCompleto && "nome",
         !doc && "CPF/CNPJ",
         !b.numeroOficio && "nº do ofício",
         !b.tribunal && "tribunal",
         !b.processo && "processo",
-      ].filter(Boolean);
+        !b.vara && "vara",
+      ];
       setAviso({
-        tom: "ok",
-        texto:
-          `Deal #${b.dealId} importado.` +
-          (faltam.length ? ` O card não tem ${faltam.join(", ")}.` : "") +
-          " Vara, valores, gênero e estado civil são preenchidos à mão.",
+        tom: b.incompleto.length ? "erro" : "ok",
+        texto: avisoImportacao(b, faltam, "Valores, gênero, nacionalidade, estado civil e endereço são preenchidos à mão."),
       });
     } catch (e: any) {
       setAviso({ tom: "erro", texto: e.message });
@@ -109,7 +110,7 @@ export default function ContratoCessaoPage() {
 
   function limpar() {
     setD(DADOS_VAZIOS);
-    setBitrixRef("");
+    setCrmRef("");
     setAviso(null);
   }
 
@@ -185,19 +186,19 @@ export default function ContratoCessaoPage() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <Download className="h-4 w-4" /> Importar do Bitrix
+                <Download className="h-4 w-4" /> Importar do CRM
               </CardTitle>
               <CardDescription>
-                Traz nome, CPF/CNPJ, nº do ofício, tribunal e processo do card.
+                Traz nome, CPF/CNPJ, processo, tribunal, nº do ofício e vara (estes dois, da análise jurídica).
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="flex gap-2">
                 <input
                   className={inputClass}
-                  placeholder="Link ou ID do deal"
-                  value={bitrixRef}
-                  onChange={(e) => setBitrixRef(e.target.value)}
+                  placeholder="Link do negócio no CRM (ou nº do card do Bitrix)"
+                  value={crmRef}
+                  onChange={(e) => setCrmRef(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") importar();
                   }}

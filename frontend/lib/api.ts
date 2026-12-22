@@ -322,23 +322,49 @@ export function calcularPrecatorio(entrada: CalculoEntrada) {
   });
 }
 
-// Deal hydrated from the Bitrix CRM (GET /api/bitrix/deal?ref=<link|id>).
-// Only CRM-owned fields; every absent field is null (never omitted / "").
-export interface BitrixDeal {
-  dealId: string;
+// Negócio do CRM (Twenty) para preencher Proposta, Termo de Vista e Contrato
+// Preliminar. Os nomes de campo vêm da importação antiga do Bitrix; o que o
+// negócio não tem vem null, nunca "" nem omitido.
+export interface CrmNegocio {
+  negociacaoId: string;
+  idBitrix: string | null;
+  link: string | null;
   clientName: string | null;
-  nomeCompleto?: string | null;
+  nomeCompleto: string | null;
   clientDoc: string | null;
   clientContact: string | null;
   precatorioNumber: string | null;
-  processo?: string | null;
-  numeroOficio?: string | null;
+  processo: string | null;
+  numeroOficio: string | null;
+  vara: string | null;
   tribunal: string | null;
   enteDevedor: string | null;
   natureza: "alimentar" | "comum" | null;
   valorFace: number | null;
   valorProposta: number | null;
+  // Partes que o CRM não respondeu agora: o vazio ali é falha, não ausência.
+  incompleto: string[];
   meta: { fetchedAt: string; source: string };
+}
+
+// "Negócio Fulano (card #1234 do Bitrix)" para o aviso de importado.
+export function rotuloNegocio(n: CrmNegocio): string {
+  const nome = n.nomeCompleto ?? n.clientName;
+  return `Negócio ${nome ?? "sem nome"}` + (n.idBitrix ? ` (card #${n.idBitrix} do Bitrix)` : "");
+}
+
+// Aviso depois de importar: de quem é, o que o CRM não tem e o que não
+// respondeu (este último pede para buscar de novo antes de gerar o documento).
+export function avisoImportacao(n: CrmNegocio, faltam: (string | false | null | undefined)[], manual: string): string {
+  const f = faltam.filter(Boolean);
+  return (
+    `${rotuloNegocio(n)} importado. Confira se é a pessoa certa.` +
+    (n.incompleto.length
+      ? ` Atenção: o CRM não respondeu agora (${n.incompleto.join(", ")}); busque de novo antes de gerar.`
+      : "") +
+    (f.length ? ` O CRM não tem ${f.join(", ")}.` : "") +
+    (manual ? ` ${manual}` : "")
+  );
 }
 
 async function request<T>(path: string, init?: RequestInit & { skipAuthRedirect?: boolean }): Promise<T> {
@@ -366,7 +392,7 @@ async function request<T>(path: string, init?: RequestInit & { skipAuthRedirect?
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     // Backend may reply with a nested envelope { error: { code, message } }
-    // (e.g. /api/bitrix/deal) or a flat { message }. Support both.
+    // (e.g. /api/crm/negocio) or a flat { message }. Support both.
     const message = body?.error?.message ?? body?.message;
     throw new Error(message ?? `API ${path} respondeu ${res.status}`);
   }
@@ -432,8 +458,8 @@ export const api = {
   me: () => request<Me>("/api/auth/me"),
   updateProfile: (payload: { name?: string; phone?: string; avatar?: string; removerAvatar?: boolean }) =>
     request<Me>("/api/auth/profile", { method: "PATCH", body: JSON.stringify(payload) }),
-  bitrixDeal: (ref: string) =>
-    request<BitrixDeal>("/api/bitrix/deal?ref=" + encodeURIComponent(ref)),
+  crmNegocio: (ref: string) =>
+    request<CrmNegocio>("/api/crm/negocio?ref=" + encodeURIComponent(ref)),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: boolean }>("/api/auth/change-password", {
       method: "POST",

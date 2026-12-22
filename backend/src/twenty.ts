@@ -33,16 +33,24 @@ function motivo(corpo: any, status: number): string {
   return `CRM respondeu ${status}${m ? `: ${String(m).slice(0, 300)}` : ""}`;
 }
 
-async function chamar(metodo: string, caminho: string, corpo?: unknown): Promise<any> {
-  const resp = await fetch(base() + caminho, {
-    method: metodo,
-    headers: {
-      Authorization: `Bearer ${process.env.TWENTY_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: corpo === undefined ? undefined : JSON.stringify(corpo),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+async function chamar(metodo: string, caminho: string, corpo?: unknown, timeoutMs = TIMEOUT_MS): Promise<any> {
+  const url = base() + caminho;
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: metodo,
+      headers: {
+        Authorization: `Bearer ${process.env.TWENTY_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: corpo === undefined ? undefined : JSON.stringify(corpo),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    // Rede, DNS ou tempo esgotado: o CRM não respondeu.
+    console.error(`[twenty] ${metodo} ${caminho} sem resposta:`, (e as Error).message);
+    throw new TwentyError(502, "CRM indisponível ou tempo esgotado.");
+  }
   const texto = await resp.text();
   let json: any = null;
   try {
@@ -382,4 +390,200 @@ export async function anexaDocumento(args: {
   const id = criado?.data?.createAttachment?.id;
   if (!id) throw new TwentyError(502, "O CRM não devolveu o anexo criado.");
   return id;
+}
+
+/* ---------------------- Negócio para os documentos ---------------------- */
+
+// Proposta, Termo de Vista e Contrato Preliminar importam do CRM o que o negócio
+// tem (antes vinha do Bitrix, cuja API caiu em 07/12/2026). Só leitura.
+//
+// A referência pode ser o link do negócio no CRM (.../object/negociacao/<id>),
+// o link da análise jurídica (.../object/analiseJuridica/<id>), o id solto, ou
+// o nº do card do Bitrix (1234, #1234 ou o link antigo .../deal/details/1234/),
+// que a migração guardou em "ID no Bitrix".
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+export type RefNegocio =
+  | { tipo: "negociacao"; id: string }
+  | { tipo: "analise"; id: string }
+  | { tipo: "precatorio"; id: string }
+  | { tipo: "bitrix"; id: string };
+
+export function lerRefNegocio(ref: string): RefNegocio | null {
+  const s = ref.trim();
+  if (!s) return null;
+  const bitrix = s.match(/crm\/deal\/details\/(\d+)/) ?? s.match(/^#?\s*(\d{1,9})$/);
+  if (bitrix) return { tipo: "bitrix", id: bitrix[1] };
+  const uuid = s.match(UUID)?.[0]?.toLowerCase();
+  if (!uuid) return null;
+  if (/\/object\/analiseJuridica\//i.test(s)) return { tipo: "analise", id: uuid };
+  if (/\/object\/precatorio\//i.test(s)) return { tipo: "precatorio", id: uuid };
+  if (/\/object\//i.test(s) && !/\/object\/negociacao\//i.test(s)) return null; // pessoa, tarefa...
+  return { tipo: "negociacao", id: uuid };
+}
+
+export interface NegocioDocumento {
+  negociacaoId: string;
+  idBitrix: string | null;
+  link: string | null;
+  nomeNegocio: string | null;
+  nomeCedente: string | null;
+  cpfCnpj: string | null;
+  contato: string | null;
+  numeroPrecatorio: string | null;
+  numeroOficio: string | null;
+  processo: string | null;
+  vara: string | null;
+  enteDevedor: string | null;
+  natureza: "alimentar" | "comum" | null;
+  valorAtualizado: number | null;
+  propostaInicial: number | null;
+  // Partes que o CRM não respondeu agora (rede/tempo): o campo veio vazio por
+  // falha, não porque o CRM não tem. A tela avisa para conferir.
+  incompleto: string[];
+}
+
+const texto = (v: unknown): string | null => {
+  if (v === undefined || v === null) return null;
+  const s = String(v).trim();
+  return s ? s : null;
+};
+
+// Campo de moeda do Twenty: { amountMicros, currencyCode }.
+const moeda = (v: any): number | null => {
+  const m = v?.amountMicros;
+  if (m === undefined || m === null || m === "") return null;
+  const n = Number(m) / 1_000_000;
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+};
+
+const natureza = (v: unknown): "alimentar" | "comum" | null => {
+  const s = texto(v)?.toUpperCase();
+  return s?.startsWith("ALIMENT") ? "alimentar" : s?.startsWith("COMUM") ? "comum" : null;
+};
+
+// Leitura deste fluxo: prazo curto, porque o closer espera com a tela parada e
+// são até quatro rodadas de chamadas.
+const TIMEOUT_DOCUMENTO_MS = 12_000;
+const ler = (caminho: string) => chamar("GET", "/rest" + caminho, undefined, TIMEOUT_DOCUMENTO_MS);
+
+// O documento vai para o cedente assinar: referência que aponta para mais de
+// um negócio não escolhe sozinha (seria o nome e o CPF de outra pessoa).
+function unico(achados: any[], oque: string): string {
+  if (achados.length > 1) {
+    throw new TwentyError(409, `${oque} tem ${achados.length} negócios no CRM. Cole o link do negócio.`);
+  }
+  return achados[0].id;
+}
+
+// O negócio da referência e, quando o link é de uma análise, essa análise (e não
+// a mais recente do negócio).
+async function idDoNegocio(ref: RefNegocio): Promise<{ id: string; analise: any | null }> {
+  if (ref.tipo === "negociacao") return { id: ref.id, analise: null };
+  if (ref.tipo === "analise") {
+    const an = (await registro(`/analisesJuridicas/${ref.id}`))?.data?.analiseJuridica;
+    if (!an) throw new TwentyError(404, "Análise jurídica não encontrada no CRM.");
+    if (!an.negociacaoId) throw new TwentyError(404, "Análise jurídica sem negócio ligado no CRM.");
+    return { id: an.negociacaoId, analise: an };
+  }
+  if (ref.tipo === "precatorio") {
+    const r = await ler(`/negociacoes?limit=2&filter=${filtroEq("precatorioId", ref.id)}`);
+    const achados = r?.data?.negociacoes ?? [];
+    if (!achados.length) {
+      throw new TwentyError(404, "Nenhum negócio do CRM ligado a este precatório. Cole o link do negócio.");
+    }
+    return { id: unico(achados, "Este precatório"), analise: null };
+  }
+  const r = await ler(`/negociacoes?limit=2&filter=${filtroEq("idBitrix", ref.id)}`);
+  const achados = r?.data?.negociacoes ?? [];
+  if (!achados.length) {
+    throw new TwentyError(404, `Nenhum negócio do CRM tem o card #${ref.id} do Bitrix. Cole o link do negócio.`);
+  }
+  return { id: unico(achados, `O card #${ref.id} do Bitrix`), analise: null };
+}
+
+// Registro por id; o que não existe vem como 400/404 do Twenty (conforme a
+// versão) e aqui vira null.
+async function registro(caminho: string): Promise<any | null> {
+  try {
+    return await ler(caminho);
+  } catch (e) {
+    if (e instanceof TwentyError && (e.status === 400 || e.status === 404)) return null;
+    throw e;
+  }
+}
+
+// A falha de um complemento (análise, precatório, pessoa) não derruba a
+// importação: o campo fica vazio e a parte vai para `incompleto`.
+async function talvez<T>(p: Promise<T>, oque: string, incompleto: string[]): Promise<T | null> {
+  try {
+    return await p;
+  } catch (e) {
+    console.error(`[twenty] ${oque}:`, (e as Error).message);
+    incompleto.push(oque);
+    return null;
+  }
+}
+
+export async function negocioParaDocumento(ref: RefNegocio): Promise<NegocioDocumento> {
+  const { id, analise } = await idDoNegocio(ref);
+  const neg = (await registro(`/negociacoes/${id}`))?.data?.negociacao;
+  if (!neg) throw new TwentyError(404, "Negócio não encontrado no CRM.");
+  const incompleto: string[] = [];
+
+  const [analises, pessoa] = await Promise.all([
+    analise
+      ? null
+      : talvez(
+          ler(`/analisesJuridicas?limit=1&order_by=createdAt[DescNullsLast]&filter=${filtroEq("negociacaoId", id)}`),
+          "análise jurídica",
+          incompleto
+        ),
+    neg.cedenteId ? talvez(ler(`/people/${neg.cedenteId}`), "pessoa do cedente", incompleto) : null,
+  ]);
+  const an = analise ?? analises?.data?.analisesJuridicas?.[0] ?? null;
+  const precatorioId: string | null = neg.precatorioId ?? an?.precatorioId ?? null;
+  // O nº do ofício é campo da análise; antes do jurídico preencher, pode estar
+  // no direito creditório (crédito que ainda não virou precatório).
+  const [precResp, dc] = await Promise.all([
+    precatorioId ? talvez(ler(`/precatorios/${precatorioId}`), "precatório", incompleto) : null,
+    texto(an?.numeroOficio)
+      ? null
+      : talvez(
+          ler(`/direitosCreditorios?limit=1&order_by=createdAt[DescNullsLast]&filter=${filtroEq("negociacaoId", id)}`),
+          "direito creditório",
+          incompleto
+        ),
+  ]);
+  const prec = precResp?.data?.precatorio ?? null;
+  const numeroOficio = texto(an?.numeroOficio) ?? texto(dc?.data?.direitosCreditorios?.[0]?.numeroOficio);
+
+  const p = pessoa?.data?.person;
+  const nomePessoa = texto([p?.name?.firstName, p?.name?.lastName].filter(Boolean).join(" "));
+  const telefone = texto(neg.telefone) ?? texto(p?.phones?.primaryPhoneNumber);
+  const email = texto(p?.emails?.primaryEmail);
+
+  return {
+    negociacaoId: id,
+    idBitrix: texto(neg.idBitrix),
+    link: linkDoNegocio(id),
+    nomeNegocio: texto(neg.name),
+    // "Nome do cedente" do negócio; sem ele, o nome da pessoa ligada como cedente.
+    // O nome do negócio não entra: é rótulo e às vezes leva outra coisa junto.
+    nomeCedente: texto(neg.nomeCedente) ?? nomePessoa,
+    cpfCnpj: texto(neg.cpfCnpjCedente),
+    contato: [telefone, email].filter(Boolean).join(" / ") || null,
+    numeroPrecatorio: texto(neg.numeroPrecatorio) ?? texto(prec?.numeroPrecatorio),
+    numeroOficio,
+    processo: texto(neg.numeroProcesso) ?? texto(prec?.numeroProcessoOriginario),
+    vara: texto(an?.varaComarcaOrigem),
+    enteDevedor: texto(neg.enteDevedor),
+    natureza: natureza(an?.natureza) ?? natureza(prec?.natureza),
+    // "Valor atualizado" da pré-análise (era o "Cálculo Atualizado" do Bitrix).
+    // Sem reserva no valor do precatório: ele pode ser de vários cedentes.
+    valorAtualizado: moeda(neg.analiseValorAtualizado),
+    propostaInicial: moeda(neg.propostaInicial),
+    incompleto,
+  };
 }

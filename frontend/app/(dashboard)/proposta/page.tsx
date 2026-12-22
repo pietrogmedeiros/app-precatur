@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FileText,
   Printer,
@@ -15,7 +15,8 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import { api, type Proposal, type ProposalInput } from "@/lib/api";
+import { api, avisoImportacao, type Proposal, type ProposalInput } from "@/lib/api";
+import { maskCpfCnpj } from "@/lib/masks";
 import { cn, formatMoney } from "@/lib/utils";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -100,10 +101,14 @@ export default function PropostaPage() {
   const [ok, setOk] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Importação do Bitrix
-  const [bitrixRef, setBitrixRef] = useState("");
-  const [bitrixLoading, setBitrixLoading] = useState(false);
-  const [bitrixErr, setBitrixErr] = useState<string | null>(null);
+  // Importação do CRM (Twenty)
+  const [crmRef, setCrmRef] = useState("");
+  const [crmLoading, setCrmLoading] = useState(false);
+  const [crmErr, setCrmErr] = useState<string | null>(null);
+  // Valores que o último import do CRM pôs na tela: num import seguinte sem
+  // esse valor, ele sai (era do outro negócio). O que veio da calculadora ou
+  // foi digitado fica.
+  const ultimoDoCrm = useRef<{ face: string; proposta: string }>({ face: "", proposta: "" });
 
   const faceNum = num(valorFace);
   const propostaNum = num(valorProposta);
@@ -147,32 +152,47 @@ export default function PropostaPage() {
       .catch((e) => setError(e.message));
   }
 
-  async function importBitrix() {
-    setBitrixErr(null);
+  async function importarDoCrm() {
+    if (crmLoading) return; // o Enter também chama: um import por vez
+    setCrmErr(null);
     setOk(null);
-    const ref = bitrixRef.trim();
+    const ref = crmRef.trim();
     if (!ref) {
-      setBitrixErr("Cole o link ou o ID do deal.");
+      setCrmErr("Cole o link do negócio no CRM.");
       return;
     }
-    setBitrixLoading(true);
+    setCrmLoading(true);
     try {
-      const d = await api.bitrixDeal(ref);
-      // Preenche apenas os campos não-nulos; null preserva o que já foi digitado.
-      if (d.clientName != null) setClientName(d.clientName);
-      if (d.clientDoc != null) setClientDoc(d.clientDoc);
-      if (d.clientContact != null) setClientContact(d.clientContact);
-      if (d.precatorioNumber != null) setPrecatorioNumber(d.precatorioNumber);
-      if (d.tribunal != null) setTribunal(d.tribunal);
-      if (d.enteDevedor != null) setEnteDevedor(d.enteDevedor);
-      if (d.natureza === "alimentar" || d.natureza === "comum") setNatureza(d.natureza);
-      if (d.valorFace != null) setValorFace(String(d.valorFace));
-      if (d.valorProposta != null) setValorProposta(String(d.valorProposta));
-      setOk(`Deal #${d.dealId} importado.`);
+      const d = await api.crmNegocio(ref);
+      // Os dados do cliente são do negócio importado: o que ele não tem fica em
+      // branco (nada do negócio anterior). Natureza sem informação volta ao padrão.
+      setClientName(d.clientName ?? "");
+      setClientDoc(d.clientDoc ? maskCpfCnpj(d.clientDoc) : "");
+      setClientContact(d.clientContact ?? "");
+      setPrecatorioNumber(d.precatorioNumber ?? "");
+      setTribunal(d.tribunal ?? "");
+      setEnteDevedor(d.enteDevedor ?? "");
+      setNatureza(d.natureza ?? "alimentar");
+      // Valores: o do CRM entra; sem ele, só sai o que o import anterior pôs.
+      const face = d.valorFace != null ? String(d.valorFace) : "";
+      const proposta = d.valorProposta != null ? String(d.valorProposta) : "";
+      const anterior = ultimoDoCrm.current; // o updater roda depois: guardar já
+      setValorFace((cur) => face || (cur === anterior.face ? "" : cur));
+      setValorProposta((cur) => proposta || (cur === anterior.proposta ? "" : cur));
+      ultimoDoCrm.current = { face, proposta };
+      const faltam = [
+        !d.clientDoc && "CPF/CNPJ",
+        !d.precatorioNumber && "nº do precatório",
+        !d.tribunal && "tribunal",
+        !d.natureza && "natureza (ficou Alimentar)",
+      ];
+      const aviso = avisoImportacao(d, faltam, "");
+      if (d.incompleto.length) setCrmErr(aviso);
+      else setOk(aviso);
     } catch (e: any) {
-      setBitrixErr(e.message);
+      setCrmErr(e.message);
     } finally {
-      setBitrixLoading(false);
+      setCrmLoading(false);
     }
   }
 
@@ -350,32 +370,32 @@ export default function PropostaPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Download className="h-4 w-4" />
-              Importar do Bitrix
+              Importar do CRM
             </CardTitle>
             <CardDescription>
-              Cole o link ou o ID do deal para preencher os campos automaticamente.
+              Cole o link do negócio no CRM (ou o nº do card do Bitrix) para preencher os campos automaticamente.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="flex gap-2">
               <input
                 className={inputClass}
-                placeholder="Link do deal ou ID (ex.: 1745)"
-                value={bitrixRef}
-                onChange={(e) => setBitrixRef(e.target.value)}
+                placeholder="Link do negócio no CRM ou nº do card do Bitrix"
+                value={crmRef}
+                onChange={(e) => setCrmRef(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    importBitrix();
+                    importarDoCrm();
                   }
                 }}
               />
-              <Button onClick={importBitrix} disabled={bitrixLoading} className="shrink-0">
-                {bitrixLoading ? "Buscando…" : "Buscar"}
+              <Button onClick={importarDoCrm} disabled={crmLoading} className="shrink-0">
+                {crmLoading ? "Buscando…" : "Buscar"}
               </Button>
             </div>
-            {bitrixErr ? (
-              <p className="rounded-md bg-secondary px-3 py-2 text-sm text-red-600 dark:text-red-400">{bitrixErr}</p>
+            {crmErr ? (
+              <p className="rounded-md bg-secondary px-3 py-2 text-sm text-red-600 dark:text-red-400">{crmErr}</p>
             ) : null}
           </CardContent>
         </Card>
