@@ -15,6 +15,7 @@ import { captacaoRouter } from "./routes/captacao";
 import { calculoRouter } from "./routes/calculo";
 import { simulacoesRouter } from "./routes/simulacoes";
 import { bitrixRouter } from "./routes/bitrix";
+import { crmRouter } from "./routes/crm";
 import { calculadoraRouter } from "./routes/calculadora";
 import { alfredRouter } from "./routes/alfred";
 import { muralRouter } from "./routes/mural";
@@ -103,6 +104,7 @@ app.use("/api/captacao", captacaoRouter);
 app.use("/api/calculo", calculoRouter);
 app.use("/api/simulacoes", simulacoesRouter);
 app.use("/api/bitrix", requireAuth, blockJuridico, bitrixRouter);
+app.use("/api/crm", requireAuth, blockJuridico, crmRouter);
 // Calculadora de precatórios: a tela é nossa, a conta é do motor Python ao lado.
 // SEM blockJuridico de propósito — esta é a ferramenta do jurídico; barrá-lo aqui
 // barraria justamente quem a usa o dia inteiro.

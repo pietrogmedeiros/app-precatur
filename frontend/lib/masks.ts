@@ -30,6 +30,15 @@ export function maskProcesso(valor: string): string {
   return out;
 }
 
+// CPF (11 dígitos) ou CNPJ (14). O CRM às vezes guarda só os dígitos; o
+// documento precisa sair formatado. Outro tamanho fica como veio.
+export function maskCpfCnpj(valor: string): string {
+  const d = valor.replace(/\D/g, "");
+  if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+  if (d.length === 14) return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+  return valor.trim();
+}
+
 // Valor em reais, formatado ENQUANTO se digita. Os dígitos antes da vírgula são
 // reais (digitar 750000 vira 750.000), e a vírgula abre os centavos — mantém o
 // sentido de quem digita o valor cheio, em vez de preencher da direita.
