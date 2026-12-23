@@ -100,7 +100,8 @@ export async function findById(id: number): Promise<UserWithHash | null> {
 }
 
 export async function updatePassword(id: number, newPlain: string): Promise<void> {
-  await query(`UPDATE users SET password = $2 WHERE id = $1`, [id, hashPassword(newPlain)]);
+  // A data só é lida nos parceiros: marca que o primeiro acesso já foi feito.
+  await query(`UPDATE users SET password = $2, parceiro_senha_em = now() WHERE id = $1`, [id, hashPassword(newPlain)]);
 }
 
 // Liga/desliga o acesso. Devolve null quando o id não existe.

@@ -37,6 +37,31 @@ export async function enviaEmail(para: string, assunto: string, html: string, te
   }
 }
 
+/* ------------------------ Modelo: código de acesso ------------------------ */
+
+export function emailPrimeiroAcesso(nome: string, codigo: string) {
+  const assunto = "Seu código de acesso · Precatur";
+  const html = `<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>${assunto}</title></head>
+<body style="margin:0;padding:32px 12px;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0"
+         style="max-width:520px;background:#ffffff;border:1px solid #e4e4e7;border-radius:12px;">
+    <tr><td style="padding:32px;font-size:15px;line-height:1.6;color:#3f3f46;">
+      <h1 style="margin:0 0 12px;font-size:20px;color:#09090b;">Crie sua senha</h1>
+      <p style="margin:0 0 16px;">Olá, ${nome}. Use este código para criar sua senha na área de parceiros da Precatur:</p>
+      <p style="margin:0 0 16px;font-size:30px;font-weight:bold;letter-spacing:8px;text-align:center;color:#09090b;">${codigo}</p>
+      <p style="margin:0;font-size:13px;color:#71717a;">Ele vale por 10 minutos. Se não foi você, ignore esta mensagem.</p>
+    </td></tr>
+  </table>
+</body></html>`;
+  const texto = `Olá, ${nome}.
+
+Seu código para criar a senha na área de parceiros da Precatur: ${codigo}
+
+Ele vale por 10 minutos. Se não foi você, ignore esta mensagem.`;
+  return { assunto, html, texto };
+}
+
 /* ------------------------- Modelo: redefinir senha ------------------------ */
 
 // HTML de e-mail não é HTML de site: tabela no lugar de flex, estilo em linha e

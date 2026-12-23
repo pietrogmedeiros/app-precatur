@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { query } from "./db";
-import { hashPassword, type User } from "./users";
+import { hashPassword, updatePassword, type User } from "./users";
 import {
   andamento, criaNegocioDoParceiro, marcaAnalise, twentyConfigurado, TwentyError, type Andamento,
 } from "./twenty";
@@ -38,6 +38,8 @@ export interface Parceiro {
   /** Só existe em quem entra com senha. */
   email: string | null;
   acesso: Acesso;
+  /** Entra com senha e ainda não criou a dele. */
+  primeiro_acesso: boolean;
   ativo: boolean;
   created_at: string;
   last_login_at: string | null;
@@ -50,10 +52,10 @@ export interface DadosParceiro {
   ativo?: boolean;
   acesso?: string;
   email?: string;
-  senha?: string;
 }
 
 const COLUNAS = `users.id, users.name, users.phone, users.email, users.parceiro_acesso AS acesso, users.ativo,
+  (users.parceiro_acesso = 'senha' AND users.parceiro_senha_em IS NULL) AS primeiro_acesso,
   users.created_at, users.last_login_at,
   (SELECT COUNT(*)::int FROM parceiro_casos c WHERE c.parceiro_id = users.id) AS casos`;
 
@@ -83,7 +85,8 @@ function senhaValida(v: string): string {
   return v;
 }
 
-// Quem entra pelo WhatsApp fica com uma senha sorteada que ninguém conhece.
+// Vale enquanto o parceiro não cria a dele (ou para sempre, em quem entra pelo
+// WhatsApp): sorteada, ninguém a conhece.
 const senhaSorteada = () => crypto.randomBytes(32).toString("hex");
 
 // O banco garante a unicidade; aqui ela só ganha uma mensagem legível.
@@ -106,11 +109,10 @@ export async function criaParceiro(dados: DadosParceiro): Promise<Parceiro> {
   const nome = nomeValido(dados.nome ?? "");
   const acesso = acessoValido(dados.acesso ?? "whatsapp");
   const email = acesso === "senha" ? emailValido(dados.email ?? "") : null;
-  const senha = acesso === "senha" ? senhaValida(dados.senha ?? "") : senhaSorteada();
   const rows = await query<Parceiro>(
     `INSERT INTO users (name, email, password, role, phone, parceiro_acesso)
      VALUES ($1, $2, $3, 'parceiro', $4, $5) RETURNING ${COLUNAS}`,
-    [nome, email, hashPassword(senha), tel, acesso]
+    [nome, email, hashPassword(senhaSorteada()), tel, acesso]
   ).catch(traduzRepetido);
   return rows[0];
 }
@@ -134,60 +136,37 @@ export async function atualizaParceiro(id: number, dados: DadosParceiro): Promis
   const acesso = dados.acesso !== undefined ? acessoValido(dados.acesso) : atual.acesso;
   const mudou = acesso !== atual.acesso;
   let email = atual.email;
-  let senha: string | null = null; // null mantém a que está
   if (acesso === "whatsapp") {
     // Sem e-mail não há login por senha nem "esqueci minha senha".
     email = null;
-    if (mudou) senha = senhaSorteada();
-  } else {
-    if (mudou || dados.email !== undefined) email = emailValido(dados.email ?? "");
-    if (mudou || dados.senha) senha = senhaValida(dados.senha ?? "");
+  } else if (mudou || dados.email !== undefined) {
+    email = emailValido(dados.email ?? "");
   }
 
   const rows = await query<Parceiro>(
     `UPDATE users SET name = COALESCE($2, name), phone = COALESCE($3, phone), ativo = COALESCE($4, ativo),
-            parceiro_acesso = $5, email = $6, password = COALESCE($7, password)
+            parceiro_acesso = $5, email = $6, password = COALESCE($7, password),
+            parceiro_senha_em = CASE WHEN $7::text IS NULL THEN parceiro_senha_em END
       WHERE id = $1 AND role = 'parceiro' RETURNING ${COLUNAS}`,
-    [id, nome, tel, dados.ativo ?? null, acesso, email, senha === null ? null : hashPassword(senha)]
+    [id, nome, tel, dados.ativo ?? null, acesso, email, mudou ? hashPassword(senhaSorteada()) : null]
   ).catch(traduzRepetido);
-  if (senha !== null) errosDeSenha.delete(email ?? "");
+  // Código ou link já enviado para o e-mail (ou pela forma) antigo deixa de valer.
+  if (mudou || email !== atual.email) {
+    await query(`DELETE FROM parceiro_codigos WHERE user_id = $1`, [id]);
+    await query(`DELETE FROM password_resets WHERE user_id = $1`, [id]);
+  }
   return rows[0] ?? null;
 }
 
-/* ------------------------------ Login por senha -------------------------- */
+/* --------------------------------- Login --------------------------------- */
 
-const MAX_ERROS_SENHA = 5;
-const BLOQUEIO_MS = 15 * 60_000;
-// Contado por e-mail digitado, exista ou não, para o bloqueio não revelar quem é
-// parceiro. Fica em memória: a API roda num processo só.
-const errosDeSenha = new Map<string, { total: number; ate: number }>();
+// O parceiro digita o e-mail ou o telefone, e o cadastro diz o que a tela mostra:
+//   codigo          código no WhatsApp;
+//   senha           senha que ele já criou;
+//   primeiro_acesso criar a senha, com um código que chega no e-mail cadastrado.
+export type EtapaLogin = "codigo" | "senha" | "primeiro_acesso";
 
-export async function confereSenha(entrada: string, senha: string): Promise<User> {
-  const email = entrada.trim().toLowerCase().slice(0, 200);
-  const agora = Date.now();
-  for (const [k, v] of errosDeSenha) if (v.ate <= agora) errosDeSenha.delete(k);
-
-  const erros = errosDeSenha.get(email)?.total ?? 0;
-  if (erros >= MAX_ERROS_SENHA) {
-    throw new ParceiroError(429, "Muitas tentativas erradas. Tente de novo em 15 minutos.");
-  }
-  // Conta antes de consultar: pedidos simultâneos não passam do limite.
-  errosDeSenha.set(email, { total: erros + 1, ate: agora + BLOQUEIO_MS });
-
-  const rows = await query<any>(
-    `SELECT id, name, email, password, role, phone, ativo, created_at, last_login_at
-       FROM users WHERE role = 'parceiro' AND parceiro_acesso = 'senha' AND email = $1`,
-    [email]
-  );
-  const { password, ...p } = rows[0] ?? {};
-  if (!p.id || !p.ativo || !crypto.timingSafeEqual(Buffer.from(password), Buffer.from(hashPassword(senha)))) {
-    throw new ParceiroError(401, "E-mail ou senha incorretos.");
-  }
-  errosDeSenha.delete(email);
-  return p as User;
-}
-
-/* ------------------------------ Login por código ------------------------- */
+type ParceiroLogin = User & { acesso: Acesso; primeiro_acesso: boolean };
 
 const VALIDADE_MIN = 10;
 const MAX_TENTATIVAS = 5;
@@ -195,62 +174,158 @@ const INTERVALO_REENVIO_S = 60;
 const MAX_CODIGOS_HORA = 5;
 const hash = (c: string) => crypto.createHash("sha256").update(c).digest("hex");
 
-async function parceiroPeloTelefone(telefone: string): Promise<(User & { ativo: boolean }) | null> {
-  const tel = telefoneDoParceiro(telefone);
-  if (!tel) return null;
-  const rows = await query<any>(
-    `SELECT id, name, email, role, phone, ativo, created_at, last_login_at
-       FROM users WHERE role = 'parceiro' AND parceiro_acesso = 'whatsapp' AND phone = $1`,
-    [tel]
+const pareceEmail = (login: string) => login.includes("@");
+
+async function parceiroPeloLogin(login: string): Promise<ParceiroLogin | null> {
+  const porEmail = pareceEmail(login);
+  const chave = porEmail ? login.trim().toLowerCase() : telefoneDoParceiro(login);
+  if (!chave) return null;
+  const rows = await query<ParceiroLogin>(
+    `SELECT id, name, email, role, phone, ativo, created_at, last_login_at, parceiro_acesso AS acesso,
+            (parceiro_acesso = 'senha' AND parceiro_senha_em IS NULL) AS primeiro_acesso
+       FROM users WHERE role = 'parceiro' AND ativo AND ${porEmail ? "email" : "phone"} = $1`,
+    [chave]
   );
   return rows[0] ?? null;
 }
 
-// Devolve o código a enviar, ou null quando o telefone não é de um parceiro
-// ativo que entra pelo WhatsApp. Quem chama responde igual nos dois casos, para a tela não servir de
-// consulta de quais números são parceiros.
-export async function pedeCodigo(telefone: string, ip: string | null): Promise<{ codigo: string; telefone: string } | null> {
-  const p = await parceiroPeloTelefone(telefone);
-  if (!p || !p.ativo) return null;
+export interface Identificacao {
+  etapa: EtapaLogin;
+  /** O que enviar e para onde; null quando não há código a enviar. */
+  envio: { codigo: string; canal: "whatsapp" | "email"; destino: string; nome: string } | null;
+  aviso: string | null;
+}
+
+export async function identifica(login: string, ip: string | null): Promise<Identificacao> {
+  if (!pareceEmail(login) && !telefoneDoParceiro(login)) {
+    throw new ParceiroError(400, "Informe o e-mail ou o telefone com DDD.");
+  }
+  const p = await parceiroPeloLogin(login);
+  // Quem não tem cadastro vê a tela normal, sem ser avisado disso.
+  const etapa: EtapaLogin = p
+    ? p.acesso === "whatsapp" ? "codigo" : p.primeiro_acesso ? "primeiro_acesso" : "senha"
+    : pareceEmail(login) ? "senha" : "codigo";
+  if (etapa === "senha") return { etapa, envio: null, aviso: null };
+
+  let aviso = etapa === "codigo"
+    ? "Se o telefone for de um parceiro cadastrado, o código chega no WhatsApp em instantes."
+    : `Enviamos um código para ${mascaraEmail(p!.email ?? "")}.`;
+  if (!p) return { etapa, envio: null, aviso };
+  try {
+    const codigo = await geraCodigo(p.id, ip);
+    return {
+      etapa, aviso,
+      envio: etapa === "codigo"
+        ? { codigo, canal: "whatsapp", destino: p.phone as string, nome: p.name }
+        : { codigo, canal: "email", destino: p.email, nome: p.name },
+    };
+  } catch (err) {
+    // Limite de envios: a pessoa segue para a tela e usa o código que já recebeu.
+    if (!(err instanceof ParceiroError)) throw err;
+    return { etapa, envio: null, aviso: err.message };
+  }
+}
+
+function mascaraEmail(email: string): string {
+  const [nome, dominio] = email.split("@");
+  return `${nome.slice(0, 2)}•••@${dominio}`;
+}
+
+/* --------------------------------- Código -------------------------------- */
+
+async function geraCodigo(userId: number, ip: string | null): Promise<string> {
   const recentes = await query<{ total: number; ultimo: number | null }>(
     `SELECT COUNT(*)::int AS total, EXTRACT(EPOCH FROM (now() - MAX(created_at)))::int AS ultimo
        FROM parceiro_codigos WHERE user_id = $1 AND created_at > now() - interval '1 hour'`,
-    [p.id]
+    [userId]
   );
   const { total, ultimo } = recentes[0] ?? { total: 0, ultimo: null };
   if (ultimo !== null && ultimo < INTERVALO_REENVIO_S) {
-    throw new ParceiroError(429, "Aguarde um minuto para pedir outro código.");
+    throw new ParceiroError(429, "Já enviamos um código há pouco. Para pedir outro, aguarde um minuto.");
   }
   if (total >= MAX_CODIGOS_HORA) throw new ParceiroError(429, "Muitos códigos pedidos. Tente mais tarde.");
   const codigo = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
   await query(
     `INSERT INTO parceiro_codigos (user_id, codigo_hash, expira_em, ip)
      VALUES ($1, $2, now() + ($3 || ' minutes')::interval, $4)`,
-    [p.id, hash(codigo), String(VALIDADE_MIN), ip]
+    [userId, hash(codigo), String(VALIDADE_MIN), ip]
   );
-  return { codigo, telefone: p.phone as string };
+  return codigo;
 }
 
-export async function confereCodigo(telefone: string, codigo: string): Promise<User> {
-  const p = await parceiroPeloTelefone(telefone);
-  const erro = new ParceiroError(401, "Código inválido ou expirado. Peça um novo.");
-  if (!p || !p.ativo) throw erro;
+const codigoInvalido = () => new ParceiroError(401, "Código inválido ou expirado. Peça um novo.");
+
+async function consomeCodigo(userId: number, codigo: string): Promise<void> {
   const rows = await query<any>(
     `SELECT id, codigo_hash, tentativas, expira_em < now() AS expirado, usado_em
        FROM parceiro_codigos WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
-    [p.id]
+    [userId]
   );
   const v = rows[0];
-  if (!v || v.usado_em || v.expirado) throw erro;
+  if (!v || v.usado_em || v.expirado) throw codigoInvalido();
   if (Number(v.tentativas) >= MAX_TENTATIVAS) {
     throw new ParceiroError(429, "Muitas tentativas erradas. Peça um código novo.");
   }
-  const dado = hash(String(codigo ?? "").replace(/\D/g, ""));
+  const dado = hash(codigo.replace(/\D/g, ""));
   if (!crypto.timingSafeEqual(Buffer.from(dado), Buffer.from(v.codigo_hash))) {
     await query(`UPDATE parceiro_codigos SET tentativas = tentativas + 1 WHERE id = $1`, [v.id]);
     throw new ParceiroError(401, "Código incorreto.");
   }
   await query(`UPDATE parceiro_codigos SET usado_em = now() WHERE id = $1`, [v.id]);
+}
+
+export async function confereCodigo(login: string, codigo: string): Promise<User> {
+  const p = await parceiroPeloLogin(login);
+  if (!p || p.acesso !== "whatsapp") throw codigoInvalido();
+  await consomeCodigo(p.id, codigo);
+  return p;
+}
+
+// O código prova que o e-mail é mesmo do parceiro: sem ele, quem soubesse o
+// endereço criaria a senha antes do dono.
+export async function criaSenha(login: string, codigo: string, senha: string): Promise<User> {
+  senhaValida(senha);
+  const p = await parceiroPeloLogin(login);
+  if (!p || !p.primeiro_acesso) throw codigoInvalido();
+  await consomeCodigo(p.id, codigo);
+  await updatePassword(p.id, senha);
+  liberaSenha(p.id);
+  return p;
+}
+
+/* --------------------------------- Senha --------------------------------- */
+
+const MAX_ERROS_SENHA = 5;
+const BLOQUEIO_MS = 15 * 60_000;
+// Contado também para login sem cadastro, para o bloqueio não revelar quem é
+// parceiro. Fica em memória: a API roda num processo só.
+const errosDeSenha = new Map<string, { total: number; ate: number }>();
+
+/** Zera o bloqueio de quem acabou de provar quem é (senha nova por e-mail). */
+export function liberaSenha(userId: number): void {
+  errosDeSenha.delete(`id:${userId}`);
+}
+
+export async function confereSenha(login: string, senha: string): Promise<User> {
+  const p = await parceiroPeloLogin(login);
+  const rows = p && p.acesso === "senha" && !p.primeiro_acesso
+    ? await query<{ password: string }>(`SELECT password FROM users WHERE id = $1`, [p.id])
+    : [];
+
+  const agora = Date.now();
+  for (const [k, v] of errosDeSenha) if (v.ate <= agora) errosDeSenha.delete(k);
+  // E-mail e telefone do mesmo parceiro dividem a contagem.
+  const chave = p ? `id:${p.id}` : login.trim().toLowerCase().slice(0, 200);
+  const erros = errosDeSenha.get(chave)?.total ?? 0;
+  if (erros >= MAX_ERROS_SENHA) {
+    throw new ParceiroError(429, "Muitas tentativas erradas. Tente de novo em 15 minutos.");
+  }
+  const certa = rows[0] && crypto.timingSafeEqual(Buffer.from(rows[0].password), Buffer.from(hashPassword(senha)));
+  if (!p || !certa) {
+    errosDeSenha.set(chave, { total: erros + 1, ate: agora + BLOQUEIO_MS });
+    throw new ParceiroError(401, "Login ou senha incorretos.");
+  }
+  errosDeSenha.delete(chave);
   return p;
 }
 

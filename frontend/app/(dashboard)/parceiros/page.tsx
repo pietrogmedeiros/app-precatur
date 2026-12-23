@@ -11,12 +11,12 @@ import { formatBRL } from "@/lib/pricing";
 import { Button } from "@/components/ui/button";
 import { Erro, Etapa, inputClass, quando } from "@/components/parceiro/ui";
 
-interface Entrada { acesso: Acesso; email: string; senha: string }
-const ENTRADA_PADRAO: Entrada = { acesso: "whatsapp", email: "", senha: "" };
+interface Entrada { acesso: Acesso; email: string }
+const ENTRADA_PADRAO: Entrada = { acesso: "whatsapp", email: "" };
 
-// Escolha de como o parceiro entra; e-mail e senha só aparecem quando valem.
-function FormaDeAcesso({ valor, onChange, senhaOpcional }: {
-  valor: Entrada; onChange: (v: Entrada) => void; senhaOpcional?: boolean;
+// Escolha de como o parceiro entra; a senha é ele quem cria, no primeiro acesso.
+function FormaDeAcesso({ valor, onChange }: {
+  valor: Entrada; onChange: (v: Entrada) => void;
 }) {
   return (
     <>
@@ -29,26 +29,18 @@ function FormaDeAcesso({ valor, onChange, senhaOpcional }: {
         </select>
       </label>
       {valor.acesso === "senha" ? (
-        <>
-          <label className="block min-w-[220px] flex-1 space-y-1.5">
-            <span className="text-sm font-medium">E-mail de login</span>
-            <input className={inputClass} type="email" required autoComplete="off" value={valor.email}
-              onChange={(e) => onChange({ ...valor, email: e.target.value })} />
-          </label>
-          <label className="block w-56 space-y-1.5">
-            <span className="text-sm font-medium">{senhaOpcional ? "Nova senha (opcional)" : "Senha"}</span>
-            <input className={inputClass} type="password" required={!senhaOpcional} minLength={8}
-              autoComplete="new-password" placeholder="Mínimo 8 caracteres" value={valor.senha}
-              onChange={(e) => onChange({ ...valor, senha: e.target.value })} />
-          </label>
-        </>
+        <label className="block min-w-[220px] flex-1 space-y-1.5">
+          <span className="text-sm font-medium">E-mail de login</span>
+          <input className={inputClass} type="email" required autoComplete="off" value={valor.email}
+            onChange={(e) => onChange({ ...valor, email: e.target.value })} />
+        </label>
       ) : null}
     </>
   );
 }
 
 const paraEnvio = (e: Entrada) =>
-  e.acesso === "senha" ? { acesso: e.acesso, email: e.email, senha: e.senha } : { acesso: e.acesso };
+  e.acesso === "senha" ? { acesso: e.acesso, email: e.email } : { acesso: e.acesso };
 
 // Administração › Parceiros. Quem libera o acesso define aqui como o parceiro
 // entra em /parceiro/entrar: código no WhatsApp (padrão) ou e-mail e senha.
@@ -111,7 +103,7 @@ export default function ParceirosAdminPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Parceiros</h1>
         <p className="text-sm text-muted-foreground">
           Quem pode enviar precatórios pelo app. O parceiro entra em <strong>/parceiro/entrar</strong> do jeito
-          definido aqui: código no WhatsApp ou e-mail e senha. O que ele envia vira negócio no CRM em Jurídico, com a tag Parceiros.
+          definido aqui: código no WhatsApp ou e-mail e senha (que ele mesmo cria no primeiro acesso). O que ele envia vira negócio no CRM em Jurídico, com a tag Parceiros.
         </p>
       </div>
 
@@ -149,13 +141,16 @@ export default function ParceirosAdminPage() {
                   <td>
                     {p.acesso === "senha" ? "E-mail e senha" : "WhatsApp"}
                     {p.email ? <div className="text-xs text-muted-foreground">{p.email}</div> : null}
+                    {p.primeiro_acesso ? (
+                      <div className="text-xs text-amber-700 dark:text-amber-300">Ainda não criou a senha</div>
+                    ) : null}
                   </td>
                   <td>{p.casos}</td>
                   <td>{quando(p.last_login_at)}</td>
                   <td className="space-x-1 whitespace-nowrap text-right">
                     <Button size="sm" variant="ghost"
                       onClick={() => setEdicao(edicao?.id === p.id ? null : {
-                        id: p.id, entrada: { acesso: p.acesso, email: p.email ?? "", senha: "" },
+                        id: p.id, entrada: { acesso: p.acesso, email: p.email ?? "" },
                       })}>
                       Alterar acesso
                     </Button>
@@ -169,7 +164,7 @@ export default function ParceirosAdminPage() {
                   <tr>
                     <td colSpan={6} className="pb-4">
                       <form onSubmit={salvarAcesso} className="flex flex-wrap items-end gap-3 rounded-md bg-secondary/50 p-3">
-                        <FormaDeAcesso valor={edicao.entrada} senhaOpcional={p.acesso === "senha"}
+                        <FormaDeAcesso valor={edicao.entrada}
                           onChange={(v) => setEdicao({ id: p.id, entrada: v })} />
                         <Button type="submit" disabled={ocupado === `p${p.id}`}>Salvar</Button>
                         <Button type="button" variant="ghost" onClick={() => setEdicao(null)}>Cancelar</Button>

@@ -50,7 +50,7 @@ export default function RedefinirPage() {
     }
   }
 
-  const login = parceiro ? "/parceiro/entrar?com=senha" : "/login";
+  const login = parceiro ? "/parceiro/entrar" : "/login";
 
   if (estado === "conferindo") {
     return <Moldura><p className="py-6 text-center text-sm text-muted-foreground">Conferindo o link…</p></Moldura>;

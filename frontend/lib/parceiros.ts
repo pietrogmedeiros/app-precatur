@@ -31,23 +31,20 @@ async function chama<T>(path: string, init: RequestInit = {}, publico = false): 
 
 /* --------------------------------- Login --------------------------------- */
 
-export function pedirCodigo(telefone: string) {
-  return chama<{ ok: boolean; message: string }>("/login/codigo", {
-    method: "POST", body: JSON.stringify({ telefone }),
-  }, true);
-}
+export type EtapaLogin = "codigo" | "senha" | "primeiro_acesso";
 
-export function entrar(telefone: string, codigo: string) {
-  return chama<{ token: string; user: SessionUser }>("/login/entrar", {
-    method: "POST", body: JSON.stringify({ telefone, codigo }),
-  }, true);
-}
+const publica = <T>(path: string, corpo: object) =>
+  chama<T>(path, { method: "POST", body: JSON.stringify(corpo) }, true);
 
-export function entrarComSenha(email: string, senha: string) {
-  return chama<{ token: string; user: SessionUser }>("/login/senha", {
-    method: "POST", body: JSON.stringify({ email, senha }),
-  }, true);
-}
+type Sessao = { token: string; user: SessionUser };
+
+/** Diz qual tela mostrar para este e-mail ou telefone e envia o código, se houver. */
+export const identificar = (login: string) =>
+  publica<{ etapa: EtapaLogin; message: string | null }>("/login/identificar", { login });
+export const entrar = (login: string, codigo: string) => publica<Sessao>("/login/entrar", { login, codigo });
+export const entrarComSenha = (login: string, senha: string) => publica<Sessao>("/login/senha", { login, senha });
+export const criarSenha = (login: string, codigo: string, senha: string) =>
+  publica<Sessao>("/login/primeiro-acesso", { login, codigo, senha });
 
 /* ------------------------------ Casos (parceiro) ------------------------- */
 
@@ -137,8 +134,6 @@ export interface DadosParceiro {
   ativo?: boolean;
   acesso?: Acesso;
   email?: string;
-  /** Vazia na edição: mantém a atual. */
-  senha?: string;
 }
 
 export interface ParceiroCadastro {
@@ -147,6 +142,7 @@ export interface ParceiroCadastro {
   phone: string;
   email: string | null;
   acesso: Acesso;
+  primeiro_acesso: boolean;
   ativo: boolean;
   created_at: string;
   last_login_at: string | null;

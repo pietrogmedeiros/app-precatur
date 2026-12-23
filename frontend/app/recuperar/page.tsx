@@ -18,7 +18,7 @@ export default function RecuperarPage() {
   // O parceiro chega aqui com ?de=parceiro e volta para a tela de login dele.
   const [login, setLogin] = useState("/login");
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("de") === "parceiro") setLogin("/parceiro/entrar?com=senha");
+    if (new URLSearchParams(window.location.search).get("de") === "parceiro") setLogin("/parceiro/entrar");
   }, []);
 
   async function enviar(e: React.FormEvent) {
