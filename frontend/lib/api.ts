@@ -397,7 +397,7 @@ export function esqueciSenha(email: string) {
 }
 
 export function conferirTokenSenha(token: string) {
-  return publico<{ valido: boolean }>(`/api/auth/reset/${encodeURIComponent(token)}`);
+  return publico<{ valido: boolean; parceiro: boolean }>(`/api/auth/reset/${encodeURIComponent(token)}`);
 }
 
 export function redefinirSenha(token: string, password: string) {

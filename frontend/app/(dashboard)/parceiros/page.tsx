@@ -1,23 +1,64 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ExternalLink, Loader2, RefreshCw, UserPlus } from "lucide-react";
 import {
   atualizarParceiro, cadastrarParceiro, casosDeTodos, formataTelefone, listarParceiros, reenviarCasoAdmin,
-  sincronizarCasoAdmin, type CasoAdmin, type ParceiroCadastro,
+  sincronizarCasoAdmin, type Acesso, type CasoAdmin, type ParceiroCadastro,
 } from "@/lib/parceiros";
 import { maskTelefone } from "@/lib/masks";
 import { formatBRL } from "@/lib/pricing";
 import { Button } from "@/components/ui/button";
 import { Erro, Etapa, inputClass, quando } from "@/components/parceiro/ui";
 
-// Administração › Parceiros. O parceiro entra só pelo telefone cadastrado aqui
-// (código no WhatsApp), em /parceiro/entrar.
+interface Entrada { acesso: Acesso; email: string; senha: string }
+const ENTRADA_PADRAO: Entrada = { acesso: "whatsapp", email: "", senha: "" };
+
+// Escolha de como o parceiro entra; e-mail e senha só aparecem quando valem.
+function FormaDeAcesso({ valor, onChange, senhaOpcional }: {
+  valor: Entrada; onChange: (v: Entrada) => void; senhaOpcional?: boolean;
+}) {
+  return (
+    <>
+      <label className="block w-56 space-y-1.5">
+        <span className="text-sm font-medium">Forma de acesso</span>
+        <select className={inputClass} value={valor.acesso}
+          onChange={(e) => onChange({ ...valor, acesso: e.target.value as Acesso })}>
+          <option value="whatsapp">Código no WhatsApp</option>
+          <option value="senha">E-mail e senha</option>
+        </select>
+      </label>
+      {valor.acesso === "senha" ? (
+        <>
+          <label className="block min-w-[220px] flex-1 space-y-1.5">
+            <span className="text-sm font-medium">E-mail de login</span>
+            <input className={inputClass} type="email" required autoComplete="off" value={valor.email}
+              onChange={(e) => onChange({ ...valor, email: e.target.value })} />
+          </label>
+          <label className="block w-56 space-y-1.5">
+            <span className="text-sm font-medium">{senhaOpcional ? "Nova senha (opcional)" : "Senha"}</span>
+            <input className={inputClass} type="password" required={!senhaOpcional} minLength={8}
+              autoComplete="new-password" placeholder="Mínimo 8 caracteres" value={valor.senha}
+              onChange={(e) => onChange({ ...valor, senha: e.target.value })} />
+          </label>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+const paraEnvio = (e: Entrada) =>
+  e.acesso === "senha" ? { acesso: e.acesso, email: e.email, senha: e.senha } : { acesso: e.acesso };
+
+// Administração › Parceiros. Quem libera o acesso define aqui como o parceiro
+// entra em /parceiro/entrar: código no WhatsApp (padrão) ou e-mail e senha.
 export default function ParceirosAdminPage() {
   const [parceiros, setParceiros] = useState<ParceiroCadastro[]>([]);
   const [casos, setCasos] = useState<CasoAdmin[]>([]);
   const [nome, setNome] = useState("");
   const [telefone, setTelefone] = useState("");
+  const [entrada, setEntrada] = useState<Entrada>(ENTRADA_PADRAO);
+  const [edicao, setEdicao] = useState<{ id: number; entrada: Entrada } | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState<string | null>(null);
 
@@ -48,19 +89,29 @@ export default function ParceirosAdminPage() {
   async function cadastrar(e: React.FormEvent) {
     e.preventDefault();
     await acao("novo", async () => {
-      await cadastrarParceiro(nome, telefone);
+      await cadastrarParceiro({ nome, telefone, ...paraEnvio(entrada) });
       setNome("");
       setTelefone("");
+      setEntrada(ENTRADA_PADRAO);
+    });
+  }
+
+  async function salvarAcesso(e: React.FormEvent) {
+    e.preventDefault();
+    if (!edicao) return;
+    await acao(`p${edicao.id}`, async () => {
+      await atualizarParceiro(edicao.id, paraEnvio(edicao.entrada));
+      setEdicao(null);
     });
   }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 md:p-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Parceiros</h1>
         <p className="text-sm text-muted-foreground">
-          Quem pode enviar precatórios pelo app. O parceiro entra em <strong>/parceiro/entrar</strong> com o telefone
-          cadastrado aqui e um código no WhatsApp. O que ele envia vira negócio no CRM em Jurídico, com a tag Parceiros.
+          Quem pode enviar precatórios pelo app. O parceiro entra em <strong>/parceiro/entrar</strong> do jeito
+          definido aqui: código no WhatsApp ou e-mail e senha. O que ele envia vira negócio no CRM em Jurídico, com a tag Parceiros.
         </p>
       </div>
 
@@ -77,6 +128,7 @@ export default function ParceirosAdminPage() {
             <input className={inputClass} value={telefone} inputMode="tel" required
               onChange={(e) => setTelefone(maskTelefone(e.target.value))} />
           </label>
+          <FormaDeAcesso valor={entrada} onChange={setEntrada} />
           <Button type="submit" className="gap-2" disabled={ocupado === "novo"}>
             {ocupado === "novo" ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
             Cadastrar
@@ -86,25 +138,49 @@ export default function ParceirosAdminPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-xs text-muted-foreground">
-              <tr><th className="py-2">Parceiro</th><th>Telefone</th><th>Envios</th><th>Último acesso</th><th></th></tr>
+              <tr><th className="py-2">Parceiro</th><th>Telefone</th><th>Acesso</th><th>Envios</th><th>Último acesso</th><th></th></tr>
             </thead>
             <tbody>
               {parceiros.map((p) => (
-                <tr key={p.id} className={`border-t ${p.ativo ? "" : "opacity-50"}`}>
+                <Fragment key={p.id}>
+                <tr className={`border-t ${p.ativo ? "" : "opacity-50"}`}>
                   <td className="py-2 font-medium">{p.name}</td>
                   <td>{formataTelefone(p.phone)}</td>
+                  <td>
+                    {p.acesso === "senha" ? "E-mail e senha" : "WhatsApp"}
+                    {p.email ? <div className="text-xs text-muted-foreground">{p.email}</div> : null}
+                  </td>
                   <td>{p.casos}</td>
                   <td>{quando(p.last_login_at)}</td>
-                  <td className="text-right">
+                  <td className="space-x-1 whitespace-nowrap text-right">
+                    <Button size="sm" variant="ghost"
+                      onClick={() => setEdicao(edicao?.id === p.id ? null : {
+                        id: p.id, entrada: { acesso: p.acesso, email: p.email ?? "", senha: "" },
+                      })}>
+                      Alterar acesso
+                    </Button>
                     <Button size="sm" variant="outline" disabled={ocupado === `p${p.id}`}
                       onClick={() => acao(`p${p.id}`, () => atualizarParceiro(p.id, { ativo: !p.ativo }))}>
                       {p.ativo ? "Desativar" : "Reativar"}
                     </Button>
                   </td>
                 </tr>
+                {edicao?.id === p.id ? (
+                  <tr>
+                    <td colSpan={6} className="pb-4">
+                      <form onSubmit={salvarAcesso} className="flex flex-wrap items-end gap-3 rounded-md bg-secondary/50 p-3">
+                        <FormaDeAcesso valor={edicao.entrada} senhaOpcional={p.acesso === "senha"}
+                          onChange={(v) => setEdicao({ id: p.id, entrada: v })} />
+                        <Button type="submit" disabled={ocupado === `p${p.id}`}>Salvar</Button>
+                        <Button type="button" variant="ghost" onClick={() => setEdicao(null)}>Cancelar</Button>
+                      </form>
+                    </td>
+                  </tr>
+                ) : null}
+                </Fragment>
               ))}
               {!parceiros.length ? (
-                <tr><td colSpan={5} className="py-4 text-center text-muted-foreground">Nenhum parceiro cadastrado.</td></tr>
+                <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">Nenhum parceiro cadastrado.</td></tr>
               ) : null}
             </tbody>
           </table>

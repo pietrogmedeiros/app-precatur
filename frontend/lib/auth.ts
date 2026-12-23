@@ -27,7 +27,7 @@ export function landingFor(role: string | null | undefined): string {
   return role === "juridico" ? "/mural" : "/sales";
 }
 
-// Parceiro entra pelo WhatsApp, numa tela própria.
+// Parceiro entra numa tela própria (WhatsApp ou e-mail e senha).
 export function loginFor(role: string | null | undefined): string {
   return role === "parceiro" ? "/parceiro/entrar" : "/login";
 }

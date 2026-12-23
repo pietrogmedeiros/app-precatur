@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { query } from "./db";
 
 // "juridico" só consulta a aba Precificação (ver blockJuridico em auth.ts).
-// "parceiro" entra só pelo WhatsApp e só vê a área de Parceiros (ver routes/parceiros.ts).
+// "parceiro" entra pela tela própria (WhatsApp ou senha) e só vê a área de Parceiros (ver routes/parceiros.ts).
 export type Role = "admin" | "padrao" | "juridico" | "parceiro";
 
 export interface User {

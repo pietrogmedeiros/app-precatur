@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { authenticate, signToken, requireAuth, type AuthedRequest } from "../auth";
 import { findById, findByEmail, updatePassword, hashPassword, recordLogin, updateProfile } from "../users";
-import { criaToken, consomeToken, tokenValido, VALIDADE_MIN, RecuperacaoError } from "../recuperacao";
+import { criaToken, consomeToken, perfilDoToken, VALIDADE_MIN, RecuperacaoError } from "../recuperacao";
+import { SENHA_MIN as SENHA_MIN_PARCEIRO } from "../parceiros";
 import { enviaEmail, emailRedefinicao, EmailError } from "../email";
 
 export const authRouter = Router();
@@ -13,7 +14,8 @@ authRouter.post("/login", async (req, res, next) => {
       return res.status(400).json({ error: "bad_request", message: "Informe e-mail e senha." });
     }
     const user = await authenticate(email, password);
-    if (!user) {
+    // Parceiro com senha entra só por /parceiro/entrar, que limita as tentativas.
+    if (!user || user.role === "parceiro") {
       return res.status(401).json({ error: "invalid_credentials", message: "E-mail ou senha incorretos." });
     }
     if (!user.ativo) {
@@ -178,7 +180,8 @@ authRouter.post("/forgot", async (req, res, next) => {
 // Confere o link ao abrir a tela, sem consumir.
 authRouter.get("/reset/:token", async (req, res, next) => {
   try {
-    res.json({ valido: await tokenValido(req.params.token) });
+    const role = await perfilDoToken(req.params.token);
+    res.json({ valido: role !== null, parceiro: role === "parceiro" });
   } catch (err) {
     next(err);
   }
@@ -187,10 +190,12 @@ authRouter.get("/reset/:token", async (req, res, next) => {
 authRouter.post("/reset", async (req, res, next) => {
   try {
     const senha = String(req.body?.password ?? "");
-    if (senha.length < 4) {
-      return res.status(400).json({ error: "weak_password", message: "A nova senha deve ter ao menos 4 caracteres." });
+    const token = String(req.body?.token ?? "");
+    const minimo = (await perfilDoToken(token)) === "parceiro" ? SENHA_MIN_PARCEIRO : 4;
+    if (senha.length < minimo) {
+      return res.status(400).json({ error: "weak_password", message: `A nova senha deve ter ao menos ${minimo} caracteres.` });
     }
-    const userId = await consomeToken(String(req.body?.token ?? ""));
+    const userId = await consomeToken(token);
     await updatePassword(userId, senha);
     res.json({ ok: true });
   } catch (err) {

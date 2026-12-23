@@ -13,6 +13,7 @@ const inputClass =
 export default function RedefinirPage() {
   const [token, setToken] = useState("");
   const [estado, setEstado] = useState<"conferindo" | "valido" | "invalido" | "pronto">("conferindo");
+  const [parceiro, setParceiro] = useState(false);
   const [senha, setSenha] = useState("");
   const [confirma, setConfirma] = useState("");
   const [erro, setErro] = useState<string | null>(null);
@@ -25,14 +26,18 @@ export default function RedefinirPage() {
     setToken(t);
     if (!t) return setEstado("invalido");
     conferirTokenSenha(t)
-      .then((r) => setEstado(r.valido ? "valido" : "invalido"))
+      .then((r) => {
+        setParceiro(r.parceiro);
+        setEstado(r.valido ? "valido" : "invalido");
+      })
       .catch(() => setEstado("invalido"));
   }, []);
 
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
     setErro(null);
-    if (senha.length < 4) return setErro("A senha deve ter ao menos 4 caracteres.");
+    const minimo = parceiro ? 8 : 4;
+    if (senha.length < minimo) return setErro(`A senha deve ter ao menos ${minimo} caracteres.`);
     if (senha !== confirma) return setErro("A confirmação não confere com a nova senha.");
     setSalvando(true);
     try {
@@ -44,6 +49,8 @@ export default function RedefinirPage() {
       setSalvando(false);
     }
   }
+
+  const login = parceiro ? "/parceiro/entrar?com=senha" : "/login";
 
   if (estado === "conferindo") {
     return <Moldura><p className="py-6 text-center text-sm text-muted-foreground">Conferindo o link…</p></Moldura>;
@@ -73,7 +80,7 @@ export default function RedefinirPage() {
           <CheckCircle2 className="mx-auto h-11 w-11 text-emerald-600 dark:text-emerald-400" />
           <h1 className="text-xl font-semibold">Senha alterada</h1>
           <p className="text-sm text-muted-foreground">Já pode entrar com a nova senha.</p>
-          <Link href="/login" className="inline-block">
+          <Link href={login} className="inline-block">
             <Button className="gap-2">Ir para o login</Button>
           </Link>
         </div>
@@ -103,7 +110,7 @@ export default function RedefinirPage() {
           {salvando ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {salvando ? "Salvando…" : "Salvar nova senha"}
         </Button>
-        <Link href="/login" className="flex items-center justify-center gap-1.5 text-sm text-muted-foreground underline">
+        <Link href={login} className="flex items-center justify-center gap-1.5 text-sm text-muted-foreground underline">
           <ArrowLeft className="h-4 w-4" />
           Voltar para o login
         </Link>

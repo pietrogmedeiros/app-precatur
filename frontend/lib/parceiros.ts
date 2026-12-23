@@ -43,6 +43,12 @@ export function entrar(telefone: string, codigo: string) {
   }, true);
 }
 
+export function entrarComSenha(email: string, senha: string) {
+  return chama<{ token: string; user: SessionUser }>("/login/senha", {
+    method: "POST", body: JSON.stringify({ email, senha }),
+  }, true);
+}
+
 /* ------------------------------ Casos (parceiro) ------------------------- */
 
 export interface DocFaltando {
@@ -123,10 +129,24 @@ export const calcular = (d: CalculoParceiro) =>
 
 /* --------------------------------- Admin --------------------------------- */
 
+export type Acesso = "whatsapp" | "senha";
+
+export interface DadosParceiro {
+  nome?: string;
+  telefone?: string;
+  ativo?: boolean;
+  acesso?: Acesso;
+  email?: string;
+  /** Vazia na edição: mantém a atual. */
+  senha?: string;
+}
+
 export interface ParceiroCadastro {
   id: number;
   name: string;
   phone: string;
+  email: string | null;
+  acesso: Acesso;
   ativo: boolean;
   created_at: string;
   last_login_at: string | null;
@@ -141,9 +161,9 @@ export interface CasoAdmin extends CasoParceiro {
 }
 
 export const listarParceiros = () => chama<ParceiroCadastro[]>("/admin/parceiros");
-export const cadastrarParceiro = (nome: string, telefone: string) =>
-  chama<ParceiroCadastro>("/admin/parceiros", { method: "POST", body: JSON.stringify({ nome, telefone }) });
-export const atualizarParceiro = (id: number, d: { nome?: string; telefone?: string; ativo?: boolean }) =>
+export const cadastrarParceiro = (d: DadosParceiro) =>
+  chama<ParceiroCadastro>("/admin/parceiros", { method: "POST", body: JSON.stringify(d) });
+export const atualizarParceiro = (id: number, d: DadosParceiro) =>
   chama<ParceiroCadastro>(`/admin/parceiros/${id}`, { method: "PATCH", body: JSON.stringify(d) });
 export const casosDeTodos = () => chama<CasoAdmin[]>("/admin/casos");
 export const reenviarCasoAdmin = (id: number) => chama<CasoAdmin>(`/admin/casos/${id}/reenviar`, { method: "POST" });
