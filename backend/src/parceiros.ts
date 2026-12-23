@@ -28,65 +28,163 @@ export function mascara(tel: string): string {
 
 /* ------------------------------- Cadastro -------------------------------- */
 
+// Como o parceiro entra. Quem escolhe é o admin que libera o acesso.
+export type Acesso = "whatsapp" | "senha";
+
 export interface Parceiro {
   id: number;
   name: string;
   phone: string;
+  /** Só existe em quem entra com senha. */
+  email: string | null;
+  acesso: Acesso;
   ativo: boolean;
   created_at: string;
   last_login_at: string | null;
   casos: number;
 }
 
-export async function listaParceiros(): Promise<Parceiro[]> {
-  return query<Parceiro>(
-    `SELECT u.id, u.name, u.phone, u.ativo, u.created_at, u.last_login_at,
-            (SELECT COUNT(*)::int FROM parceiro_casos c WHERE c.parceiro_id = u.id) AS casos
-       FROM users u WHERE u.role = 'parceiro' ORDER BY u.created_at DESC`
-  );
+export interface DadosParceiro {
+  nome?: string;
+  telefone?: string;
+  ativo?: boolean;
+  acesso?: string;
+  email?: string;
+  senha?: string;
 }
 
-export async function criaParceiro(nome: string, telefone: string): Promise<Parceiro> {
-  const tel = telefoneDoParceiro(telefone);
-  if (!tel) throw new ParceiroError(400, "Telefone inválido. Use DDD + número.");
-  const n = nome.trim();
+const COLUNAS = `users.id, users.name, users.phone, users.email, users.parceiro_acesso AS acesso, users.ativo,
+  users.created_at, users.last_login_at,
+  (SELECT COUNT(*)::int FROM parceiro_casos c WHERE c.parceiro_id = users.id) AS casos`;
+
+export const SENHA_MIN = 8;
+
+function acessoValido(v: string): Acesso {
+  if (v !== "whatsapp" && v !== "senha") throw new ParceiroError(400, "Forma de acesso inválida.");
+  return v;
+}
+
+function nomeValido(v: string): string {
+  const n = v.trim();
   if (n.length < 2 || n.length > 120) throw new ParceiroError(400, "Informe o nome do parceiro (2 a 120 letras).");
-  const existe = await query(`SELECT 1 FROM users WHERE role = 'parceiro' AND phone = $1`, [tel]);
-  if (existe.length) throw new ParceiroError(409, "Já existe um parceiro com esse telefone.");
-  // Sem e-mail e com uma senha sorteada que ninguém conhece: a única porta é o
-  // código no WhatsApp.
+  return n;
+}
+
+function emailValido(v: string): string {
+  const e = v.trim().toLowerCase();
+  if (e.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
+    throw new ParceiroError(400, "Informe um e-mail válido para o login do parceiro.");
+  }
+  return e;
+}
+
+function senhaValida(v: string): string {
+  if (v.length < SENHA_MIN) throw new ParceiroError(400, `A senha deve ter ao menos ${SENHA_MIN} caracteres.`);
+  return v;
+}
+
+// Quem entra pelo WhatsApp fica com uma senha sorteada que ninguém conhece.
+const senhaSorteada = () => crypto.randomBytes(32).toString("hex");
+
+// O banco garante a unicidade; aqui ela só ganha uma mensagem legível.
+function traduzRepetido(err: any): never {
+  if (err?.code === "23505") {
+    throw new ParceiroError(409, String(err.constraint).includes("telefone")
+      ? "Já existe um parceiro com esse telefone."
+      : "Esse e-mail já é usado por outro acesso do app.");
+  }
+  throw err;
+}
+
+export async function listaParceiros(): Promise<Parceiro[]> {
+  return query<Parceiro>(`SELECT ${COLUNAS} FROM users WHERE role = 'parceiro' ORDER BY users.created_at DESC`);
+}
+
+export async function criaParceiro(dados: DadosParceiro): Promise<Parceiro> {
+  const tel = telefoneDoParceiro(dados.telefone ?? "");
+  if (!tel) throw new ParceiroError(400, "Telefone inválido. Use DDD + número.");
+  const nome = nomeValido(dados.nome ?? "");
+  const acesso = acessoValido(dados.acesso ?? "whatsapp");
+  const email = acesso === "senha" ? emailValido(dados.email ?? "") : null;
+  const senha = acesso === "senha" ? senhaValida(dados.senha ?? "") : senhaSorteada();
   const rows = await query<Parceiro>(
-    `INSERT INTO users (name, email, password, role, phone)
-     VALUES ($1, NULL, $2, 'parceiro', $3)
-     RETURNING id, name, phone, ativo, created_at, last_login_at, 0 AS casos`,
-    [n, hashPassword(crypto.randomBytes(32).toString("hex")), tel]
-  );
+    `INSERT INTO users (name, email, password, role, phone, parceiro_acesso)
+     VALUES ($1, $2, $3, 'parceiro', $4, $5) RETURNING ${COLUNAS}`,
+    [nome, email, hashPassword(senha), tel, acesso]
+  ).catch(traduzRepetido);
   return rows[0];
 }
 
-export async function atualizaParceiro(
-  id: number,
-  dados: { nome?: string; telefone?: string; ativo?: boolean }
-): Promise<Parceiro | null> {
+export async function atualizaParceiro(id: number, dados: DadosParceiro): Promise<Parceiro | null> {
+  const atual = (
+    await query<{ email: string | null; acesso: Acesso }>(
+      `SELECT email, parceiro_acesso AS acesso FROM users WHERE id = $1 AND role = 'parceiro'`,
+      [id]
+    )
+  )[0];
+  if (!atual) return null;
+
+  const nome = dados.nome !== undefined ? nomeValido(dados.nome) : null;
   let tel: string | null = null;
   if (dados.telefone !== undefined) {
     tel = telefoneDoParceiro(dados.telefone);
     if (!tel) throw new ParceiroError(400, "Telefone inválido. Use DDD + número.");
-    const outro = await query(`SELECT 1 FROM users WHERE role = 'parceiro' AND phone = $1 AND id <> $2`, [tel, id]);
-    if (outro.length) throw new ParceiroError(409, "Já existe um parceiro com esse telefone.");
   }
-  const nome = dados.nome !== undefined ? dados.nome.trim() : null;
-  if (nome !== null && (nome.length < 2 || nome.length > 120)) {
-    throw new ParceiroError(400, "Informe o nome do parceiro (2 a 120 letras).");
+
+  const acesso = dados.acesso !== undefined ? acessoValido(dados.acesso) : atual.acesso;
+  const mudou = acesso !== atual.acesso;
+  let email = atual.email;
+  let senha: string | null = null; // null mantém a que está
+  if (acesso === "whatsapp") {
+    // Sem e-mail não há login por senha nem "esqueci minha senha".
+    email = null;
+    if (mudou) senha = senhaSorteada();
+  } else {
+    if (mudou || dados.email !== undefined) email = emailValido(dados.email ?? "");
+    if (mudou || dados.senha) senha = senhaValida(dados.senha ?? "");
   }
+
   const rows = await query<Parceiro>(
-    `UPDATE users SET name = COALESCE($2, name), phone = COALESCE($3, phone), ativo = COALESCE($4, ativo)
-      WHERE id = $1 AND role = 'parceiro'
-      RETURNING id, name, phone, ativo, created_at, last_login_at,
-                (SELECT COUNT(*)::int FROM parceiro_casos c WHERE c.parceiro_id = users.id) AS casos`,
-    [id, nome, tel, dados.ativo ?? null]
-  );
+    `UPDATE users SET name = COALESCE($2, name), phone = COALESCE($3, phone), ativo = COALESCE($4, ativo),
+            parceiro_acesso = $5, email = $6, password = COALESCE($7, password)
+      WHERE id = $1 AND role = 'parceiro' RETURNING ${COLUNAS}`,
+    [id, nome, tel, dados.ativo ?? null, acesso, email, senha === null ? null : hashPassword(senha)]
+  ).catch(traduzRepetido);
+  if (senha !== null) errosDeSenha.delete(email ?? "");
   return rows[0] ?? null;
+}
+
+/* ------------------------------ Login por senha -------------------------- */
+
+const MAX_ERROS_SENHA = 5;
+const BLOQUEIO_MS = 15 * 60_000;
+// Contado por e-mail digitado, exista ou não, para o bloqueio não revelar quem é
+// parceiro. Fica em memória: a API roda num processo só.
+const errosDeSenha = new Map<string, { total: number; ate: number }>();
+
+export async function confereSenha(entrada: string, senha: string): Promise<User> {
+  const email = entrada.trim().toLowerCase().slice(0, 200);
+  const agora = Date.now();
+  for (const [k, v] of errosDeSenha) if (v.ate <= agora) errosDeSenha.delete(k);
+
+  const erros = errosDeSenha.get(email)?.total ?? 0;
+  if (erros >= MAX_ERROS_SENHA) {
+    throw new ParceiroError(429, "Muitas tentativas erradas. Tente de novo em 15 minutos.");
+  }
+  // Conta antes de consultar: pedidos simultâneos não passam do limite.
+  errosDeSenha.set(email, { total: erros + 1, ate: agora + BLOQUEIO_MS });
+
+  const rows = await query<any>(
+    `SELECT id, name, email, password, role, phone, ativo, created_at, last_login_at
+       FROM users WHERE role = 'parceiro' AND parceiro_acesso = 'senha' AND email = $1`,
+    [email]
+  );
+  const { password, ...p } = rows[0] ?? {};
+  if (!p.id || !p.ativo || !crypto.timingSafeEqual(Buffer.from(password), Buffer.from(hashPassword(senha)))) {
+    throw new ParceiroError(401, "E-mail ou senha incorretos.");
+  }
+  errosDeSenha.delete(email);
+  return p as User;
 }
 
 /* ------------------------------ Login por código ------------------------- */
@@ -102,14 +200,14 @@ async function parceiroPeloTelefone(telefone: string): Promise<(User & { ativo: 
   if (!tel) return null;
   const rows = await query<any>(
     `SELECT id, name, email, role, phone, ativo, created_at, last_login_at
-       FROM users WHERE role = 'parceiro' AND phone = $1`,
+       FROM users WHERE role = 'parceiro' AND parceiro_acesso = 'whatsapp' AND phone = $1`,
     [tel]
   );
   return rows[0] ?? null;
 }
 
 // Devolve o código a enviar, ou null quando o telefone não é de um parceiro
-// ativo. Quem chama responde igual nos dois casos, para a tela não servir de
+// ativo que entra pelo WhatsApp. Quem chama responde igual nos dois casos, para a tela não servir de
 // consulta de quais números são parceiros.
 export async function pedeCodigo(telefone: string, ip: string | null): Promise<{ codigo: string; telefone: string } | null> {
   const p = await parceiroPeloTelefone(telefone);

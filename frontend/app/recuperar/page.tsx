@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, MailCheck } from "lucide-react";
 import { esqueciSenha } from "@/lib/api";
@@ -15,6 +15,11 @@ export default function RecuperarPage() {
   const [enviado, setEnviado] = useState(false);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+  // O parceiro chega aqui com ?de=parceiro e volta para a tela de login dele.
+  const [login, setLogin] = useState("/login");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("de") === "parceiro") setLogin("/parceiro/entrar?com=senha");
+  }, []);
 
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
@@ -43,7 +48,7 @@ export default function RecuperarPage() {
           <p className="text-xs text-muted-foreground">
             Não chegou? Confira a caixa de spam ou tente de novo em alguns minutos.
           </p>
-          <Link href="/login" className="inline-flex items-center gap-1.5 text-sm font-medium underline">
+          <Link href={login} className="inline-flex items-center gap-1.5 text-sm font-medium underline">
             <ArrowLeft className="h-4 w-4" />
             Voltar para o login
           </Link>
@@ -66,7 +71,7 @@ export default function RecuperarPage() {
             {carregando ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {carregando ? "Enviando…" : "Enviar link de redefinição"}
           </Button>
-          <Link href="/login" className="flex items-center justify-center gap-1.5 text-sm text-muted-foreground underline">
+          <Link href={login} className="flex items-center justify-center gap-1.5 text-sm text-muted-foreground underline">
             <ArrowLeft className="h-4 w-4" />
             Voltar para o login
           </Link>

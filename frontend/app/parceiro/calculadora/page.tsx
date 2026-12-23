@@ -12,7 +12,7 @@ import { Aviso, Campo, Dinheiro, Erro, inputClass } from "@/components/parceiro/
 const UFS = ["AC","AL","AM","AP","BA","CE","DF","ES","GO","MA","MG","MS","MT","PA","PB","PE","PI","PR","RJ","RN","RO","RR","RS","SC","SE","SP","TO"];
 
 // Mesma conta e mesma tabela da calculadora pública (/calcular), sem pedir
-// contato nem código: o parceiro já entrou pelo WhatsApp. Serve para ele
+// contato nem código: o parceiro já está logado. Serve para ele
 // atualizar o cálculo de um precatório antes ou depois de enviar.
 export default function CalculadoraParceiroPage() {
   const [processo, setProcesso] = useState("");

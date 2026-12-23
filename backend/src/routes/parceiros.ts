@@ -8,14 +8,14 @@ import { listPricing } from "../pricing";
 import { resolvePraca, escolheLinha, calcular, aplicaAbatimento } from "../calculo";
 import { registraSimulacao } from "../simulacoes";
 import {
-  ParceiroError, CREDITOS, atualizaParceiro, atualizaVelhos, buscaCaso, casosDoRegistro, confereCodigo,
+  ParceiroError, CREDITOS, atualizaParceiro, atualizaVelhos, buscaCaso, casosDoRegistro, confereCodigo, confereSenha,
   cpfValido, criaCaso, criaParceiro, documentosDoCaso, enviaAoCrm, eventosDoCaso, listaCasos, listaParceiros, pedeCodigo,
-  registraDocumento, sincroniza, type Caso,
+  registraDocumento, sincroniza, type Caso, type DadosParceiro,
 } from "../parceiros";
 import { anexaDocumento, tiposDeDocumento, TwentyError, linkDoNegocio } from "../twenty";
 
 // Área de Parceiros. Três portas:
-//   - pública: login por código no WhatsApp e o webhook do CRM (assinado);
+//   - pública: login (código no WhatsApp ou senha) e o webhook do CRM (assinado);
 //   - parceiro logado: os próprios casos, envio de documentos e calculadora;
 //   - admin: cadastro de parceiros e visão de todos os casos.
 // O perfil "parceiro" não passa de /api/parceiros (trava no requireAuth).
@@ -40,7 +40,7 @@ parceirosRouter.post("/login/codigo", async (req, res, next) => {
     const pedido = await pedeCodigo(telefone, ip(req));
     if (pedido) await enviaCodigo(pedido.telefone, pedido.codigo);
     // Mesma resposta para número cadastrado ou não.
-    res.json({ ok: true, message: "Se o telefone for de um parceiro cadastrado, o código chega no WhatsApp em instantes." });
+    res.json({ ok: true, message: "Se o telefone for de um parceiro com acesso pelo WhatsApp, o código chega no WhatsApp em instantes." });
   } catch (err) {
     trata(res, next, err);
   }
@@ -49,6 +49,19 @@ parceirosRouter.post("/login/codigo", async (req, res, next) => {
 parceirosRouter.post("/login/entrar", async (req, res, next) => {
   try {
     const user = await confereCodigo(String(req.body?.telefone ?? ""), String(req.body?.codigo ?? ""));
+    await recordLogin(user.id);
+    res.json({
+      token: signToken(user),
+      user: { name: user.name, email: user.email ?? "", role: user.role, phone: user.phone },
+    });
+  } catch (err) {
+    trata(res, next, err);
+  }
+});
+
+parceirosRouter.post("/login/senha", async (req, res, next) => {
+  try {
+    const user = await confereSenha(String(req.body?.email ?? ""), String(req.body?.senha ?? ""));
     await recordLogin(user.id);
     res.json({
       token: signToken(user),
@@ -346,9 +359,21 @@ admin.get("/parceiros", async (_req, res, next) => {
   }
 });
 
+function dadosDoParceiro(b: any): DadosParceiro {
+  const texto = (v: unknown) => (v !== undefined && v !== null ? String(v) : undefined);
+  return {
+    nome: texto(b?.nome),
+    telefone: texto(b?.telefone),
+    acesso: texto(b?.acesso),
+    email: texto(b?.email),
+    senha: texto(b?.senha),
+    ativo: typeof b?.ativo === "boolean" ? b.ativo : undefined,
+  };
+}
+
 admin.post("/parceiros", async (req, res, next) => {
   try {
-    res.status(201).json(await criaParceiro(String(req.body?.nome ?? ""), String(req.body?.telefone ?? "")));
+    res.status(201).json(await criaParceiro(dadosDoParceiro(req.body)));
   } catch (err) {
     trata(res, next, err);
   }
@@ -356,12 +381,7 @@ admin.post("/parceiros", async (req, res, next) => {
 
 admin.patch("/parceiros/:id", async (req, res, next) => {
   try {
-    const b = req.body ?? {};
-    const p = await atualizaParceiro(Number(req.params.id), {
-      nome: b.nome !== undefined ? String(b.nome) : undefined,
-      telefone: b.telefone !== undefined ? String(b.telefone) : undefined,
-      ativo: typeof b.ativo === "boolean" ? b.ativo : undefined,
-    });
+    const p = await atualizaParceiro(Number(req.params.id), dadosDoParceiro(req.body));
     if (!p) return res.status(404).json({ error: "not_found", message: "Parceiro não encontrado." });
     res.json(p);
   } catch (err) {

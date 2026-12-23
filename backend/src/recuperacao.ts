@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { query } from "./db";
+import type { Role } from "./users";
 
 export const VALIDADE_MIN = 60;
 const MAX_PEDIDOS_HORA = 5;
@@ -53,14 +54,16 @@ export async function consomeToken(token: string): Promise<number> {
 }
 
 // Confere se o link ainda serve, sem gastá-lo — a tela usa isto ao abrir, para
-// não mostrar o formulário de senha quando o link já morreu.
-export async function tokenValido(token: string): Promise<boolean> {
+// não mostrar o formulário de senha quando o link já morreu. Devolve o perfil do
+// dono (o parceiro tem outra tela de login e outro tamanho mínimo de senha), ou
+// null se o link não vale.
+export async function perfilDoToken(token: string): Promise<Role | null> {
   const limpo = String(token ?? "").trim();
-  if (!/^[a-f0-9]{64}$/.test(limpo)) return false;
-  const rows = await query(
-    `SELECT 1 FROM password_resets
-      WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`,
+  if (!/^[a-f0-9]{64}$/.test(limpo)) return null;
+  const rows = await query<{ role: Role }>(
+    `SELECT u.role FROM password_resets r JOIN users u ON u.id = r.user_id
+      WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now()`,
     [hash(limpo)]
   );
-  return rows.length > 0;
+  return rows[0]?.role ?? null;
 }
