@@ -2,14 +2,15 @@ import crypto from "crypto";
 import { Router, type Response, type NextFunction } from "express";
 import multer from "multer";
 import { requireAuth, requireAdmin, signToken, type AuthedRequest } from "../auth";
-import { recordLogin } from "../users";
+import { recordLogin, type User } from "../users";
+import { emailPrimeiroAcesso, enviaEmail, EmailError } from "../email";
 import { enviaCodigo, WhatsappError } from "../whatsapp";
 import { listPricing } from "../pricing";
 import { resolvePraca, escolheLinha, calcular, aplicaAbatimento } from "../calculo";
 import { registraSimulacao } from "../simulacoes";
 import {
-  ParceiroError, CREDITOS, atualizaParceiro, atualizaVelhos, buscaCaso, casosDoRegistro, confereCodigo, confereSenha,
-  cpfValido, criaCaso, criaParceiro, documentosDoCaso, enviaAoCrm, eventosDoCaso, listaCasos, listaParceiros, pedeCodigo,
+  ParceiroError, CREDITOS, atualizaParceiro, atualizaVelhos, buscaCaso, casosDoRegistro, confereCodigo, confereSenha, criaSenha,
+  cpfValido, criaCaso, criaParceiro, documentosDoCaso, enviaAoCrm, eventosDoCaso, listaCasos, listaParceiros, identifica,
   registraDocumento, sincroniza, type Caso, type DadosParceiro,
 } from "../parceiros";
 import { anexaDocumento, tiposDeDocumento, TwentyError, linkDoNegocio } from "../twenty";
@@ -26,6 +27,7 @@ function trata(res: Response, next: NextFunction, err: unknown) {
     const status = err.status >= 500 ? 502 : err.status;
     return res.status(status).json({ error: "parceiros", message: err.message });
   }
+  if (err instanceof EmailError) return res.status(502).json({ error: "email", message: err.message });
   if (err instanceof WhatsappError) return res.status(502).json({ error: "whatsapp", message: err.message });
   next(err);
 }
@@ -34,43 +36,42 @@ const ip = (req: AuthedRequest) => (req.ip ?? "").slice(0, 60) || null;
 
 /* ------------------------------- Login ----------------------------------- */
 
-parceirosRouter.post("/login/codigo", async (req, res, next) => {
+// Primeiro passo: diz qual tela mostrar e já manda o código, quando há um.
+parceirosRouter.post("/login/identificar", async (req, res, next) => {
   try {
-    const telefone = String(req.body?.telefone ?? "");
-    const pedido = await pedeCodigo(telefone, ip(req));
-    if (pedido) await enviaCodigo(pedido.telefone, pedido.codigo);
-    // Mesma resposta para número cadastrado ou não.
-    res.json({ ok: true, message: "Se o telefone for de um parceiro com acesso pelo WhatsApp, o código chega no WhatsApp em instantes." });
+    const { etapa, envio, aviso } = await identifica(String(req.body?.login ?? ""), ip(req));
+    if (envio?.canal === "whatsapp") await enviaCodigo(envio.destino, envio.codigo);
+    if (envio?.canal === "email") {
+      const { assunto, html, texto } = emailPrimeiroAcesso(envio.nome, envio.codigo);
+      await enviaEmail(envio.destino, assunto, html, texto);
+    }
+    res.json({ etapa, message: aviso });
   } catch (err) {
     trata(res, next, err);
   }
 });
 
-parceirosRouter.post("/login/entrar", async (req, res, next) => {
-  try {
-    const user = await confereCodigo(String(req.body?.telefone ?? ""), String(req.body?.codigo ?? ""));
-    await recordLogin(user.id);
-    res.json({
-      token: signToken(user),
-      user: { name: user.name, email: user.email ?? "", role: user.role, phone: user.phone },
-    });
-  } catch (err) {
-    trata(res, next, err);
-  }
-});
+// As três formas de concluir o login terminam igual.
+const conclui = (confere: (b: Record<string, string>) => Promise<User>) =>
+  async (req: AuthedRequest, res: Response, next: NextFunction) => {
+    try {
+      const b = req.body ?? {};
+      const user = await confere({
+        login: String(b.login ?? ""), codigo: String(b.codigo ?? ""), senha: String(b.senha ?? ""),
+      });
+      await recordLogin(user.id);
+      res.json({
+        token: signToken(user),
+        user: { name: user.name, email: user.email ?? "", role: user.role, phone: user.phone },
+      });
+    } catch (err) {
+      trata(res, next, err);
+    }
+  };
 
-parceirosRouter.post("/login/senha", async (req, res, next) => {
-  try {
-    const user = await confereSenha(String(req.body?.email ?? ""), String(req.body?.senha ?? ""));
-    await recordLogin(user.id);
-    res.json({
-      token: signToken(user),
-      user: { name: user.name, email: user.email ?? "", role: user.role, phone: user.phone },
-    });
-  } catch (err) {
-    trata(res, next, err);
-  }
-});
+parceirosRouter.post("/login/entrar", conclui((b) => confereCodigo(b.login, b.codigo)));
+parceirosRouter.post("/login/senha", conclui((b) => confereSenha(b.login, b.senha)));
+parceirosRouter.post("/login/primeiro-acesso", conclui((b) => criaSenha(b.login, b.codigo, b.senha)));
 
 /* -------------------------- Webhook do CRM (Twenty) ---------------------- */
 
@@ -366,7 +367,6 @@ function dadosDoParceiro(b: any): DadosParceiro {
     telefone: texto(b?.telefone),
     acesso: texto(b?.acesso),
     email: texto(b?.email),
-    senha: texto(b?.senha),
     ativo: typeof b?.ativo === "boolean" ? b.ativo : undefined,
   };
 }

@@ -2,7 +2,7 @@ import { Router } from "express";
 import { authenticate, signToken, requireAuth, type AuthedRequest } from "../auth";
 import { findById, findByEmail, updatePassword, hashPassword, recordLogin, updateProfile } from "../users";
 import { criaToken, consomeToken, perfilDoToken, VALIDADE_MIN, RecuperacaoError } from "../recuperacao";
-import { SENHA_MIN as SENHA_MIN_PARCEIRO } from "../parceiros";
+import { liberaSenha, SENHA_MIN as SENHA_MIN_PARCEIRO } from "../parceiros";
 import { enviaEmail, emailRedefinicao, EmailError } from "../email";
 
 export const authRouter = Router();
@@ -197,6 +197,7 @@ authRouter.post("/reset", async (req, res, next) => {
     }
     const userId = await consomeToken(token);
     await updatePassword(userId, senha);
+    liberaSenha(userId);
     res.json({ ok: true });
   } catch (err) {
     if (err instanceof RecuperacaoError) {
